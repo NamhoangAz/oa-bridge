@@ -19,6 +19,11 @@ using System.Threading;
 
 static class OaSession
 {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool AttachConsole(int dwProcessId);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetStdHandle(int nStdHandle);
+
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
     static readonly string LogPath = Path.Combine(Root, "session.log");
     static readonly string UserProfileDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -47,6 +52,85 @@ static class OaSession
                 if (File.Exists(cand)) return cand;
             }
             catch { }
+        }
+        return null;
+    }
+
+    // ---------- Node 24 resolution (bridge.mjs needs Node >= 24) ----------
+
+    static string _node24Path;
+    static bool _node24Probed;
+
+    static string NodeVersion(string exe)
+    {
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(exe, "-v");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using (Process p = Process.Start(psi))
+            {
+                if (p == null) return null;
+                string outp = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(3000);
+                try { if (!p.HasExited) p.Kill(); } catch { }
+                return outp.Trim();
+            }
+        }
+        catch { return null; }
+    }
+
+    static bool IsNode24(string exe)
+    {
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
+        string v = NodeVersion(exe);
+        if (string.IsNullOrEmpty(v)) return false;
+        Match m = Regex.Match(v, @"^v?(\d+)\.");
+        if (!m.Success) return false;
+        int maj;
+        return int.TryParse(m.Groups[1].Value, out maj) && maj >= 24;
+    }
+
+    // The machine may carry an old Node in PATH / Program Files while install.ps1 dropped
+    // Node 24 in %LOCALAPPDATA%\Programs\nodejs\<version> and added it to the user PATH.
+    // Prefer the user-profile Node 24 first, then Program Files, then anything on PATH.
+    static string FindNode24()
+    {
+        if (_node24Probed) return _node24Path;
+        _node24Probed = true;
+        List<string> cands = new List<string>();
+        try
+        {
+            string userNodes = Path.Combine(LocalAppData, @"Programs\nodejs");
+            if (Directory.Exists(userNodes))
+            {
+                string[] dirs = Directory.GetDirectories(userNodes);
+                Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                Array.Reverse(dirs);
+                foreach (string d in dirs) cands.Add(Path.Combine(d, "node.exe"));
+                cands.Add(Path.Combine(userNodes, "node.exe"));
+            }
+        }
+        catch { }
+        if (!string.IsNullOrEmpty(ProgramFilesDir)) cands.Add(Path.Combine(ProgramFilesDir, @"nodejs\node.exe"));
+        try
+        {
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            if (!string.IsNullOrEmpty(pf86)) cands.Add(Path.Combine(pf86, @"nodejs\node.exe"));
+        }
+        catch { }
+        string pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string dir in pathVar.Split(';'))
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            try { cands.Add(Path.Combine(dir.Trim().Trim('"'), "node.exe")); }
+            catch { }
+        }
+        foreach (string c in cands)
+        {
+            if (IsNode24(c)) { _node24Path = c; return c; }
         }
         return null;
     }
@@ -85,6 +169,7 @@ static class OaSession
             if (mode == "opencode") return RunOpenCode();
             if (mode == "cleanup") { StopEverything("manual"); return 0; }
             if (mode == "repair") { EnsureShortcuts(true); return 0; }
+            if (mode == "doctor") return RunDoctor();
             Log("unknown mode: " + mode);
             return 2;
         }
@@ -277,6 +362,58 @@ static class OaSession
         }
     }
 
+    static bool IsAppExeTarget(string target, string exeA, string exeB)
+    {
+        try
+        {
+            string leaf = Path.GetFileName(target ?? "");
+            return string.Equals(leaf, exeA, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(leaf, exeB, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    static bool LeafMentions(string leaf, string a, string b)
+    {
+        string low = (leaf ?? "").ToLowerInvariant();
+        return low.IndexOf(a) >= 0 || (b != null && low.IndexOf(b) >= 0);
+    }
+
+    // Catch-all: taskbar pins, nested Start Menu folders and extra desktop links that point
+    // straight at Antigravity.exe / OpenCode.exe bypass the host and start the app without the
+    // stack (24210 refused / unlimitedcode not running). Rewrite every such .lnk in place.
+    static void RepairAppLinksIn(string dir, bool recursive)
+    {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        string[] files;
+        try { files = Directory.GetFiles(dir, "*.lnk", recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly); }
+        catch (Exception ex) { Log("shortcut scan failed (" + dir + "): " + ex.Message); return; }
+        string self = Path.Combine(Root, "oa-session.exe");
+        foreach (string lnk in files)
+        {
+            string leaf = Path.GetFileName(lnk);
+            if (!LeafMentions(leaf, "antigravity", "opencode")) continue;
+            string target;
+            try
+            {
+                object sh = WshObject();
+                object sc = sh.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+                target = LnkProp(sc, "TargetPath");
+            }
+            catch { continue; }
+            if (string.IsNullOrEmpty(target)) continue;
+            if (string.Equals(target, self, StringComparison.OrdinalIgnoreCase)) continue;
+            if (IsAppExeTarget(target, "Antigravity.exe", "Antigravity IDE.exe"))
+            {
+                EnsureShortcut(lnk, "antigravity", AgyExe + ",0", "Antigravity - stack ON when open, OFF 100% when closed");
+            }
+            else if (IsAppExeTarget(target, "OpenCode.exe", "opencode-desktop.exe"))
+            {
+                EnsureShortcut(lnk, "opencode", OcExe + ",0", "OpenCode - stack ON when open, OFF 100% when closed");
+            }
+        }
+    }
+
     static void EnsureShortcuts(bool verbose)
     {
         string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -329,6 +466,11 @@ static class OaSession
             }
         }
         catch (Exception ex) { Log("shortcut scan failed: " + ex.Message); }
+
+        RepairAppLinksIn(Path.Combine(RoamingAppData, @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"), false);
+        RepairAppLinksIn(desktop, false);
+        if (!string.Equals(desktop, localDesktop, StringComparison.OrdinalIgnoreCase)) RepairAppLinksIn(localDesktop, false);
+        RepairAppLinksIn(programs, true);
 
         if (verbose) Log("shortcuts verified");
     }
@@ -470,12 +612,44 @@ static class OaSession
 
     static Process StartHidden(string file, string arguments, string workDir)
     {
+        return StartHidden(file, arguments, workDir, null, null);
+    }
+
+    static Process StartHidden(string file, string arguments, string workDir, string prependPath, string nodeExe)
+    {
         ProcessStartInfo psi = new ProcessStartInfo(file, arguments);
         if (!string.IsNullOrEmpty(workDir) && Directory.Exists(workDir)) psi.WorkingDirectory = workDir;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.WindowStyle = ProcessWindowStyle.Hidden;
+        if (!string.IsNullOrEmpty(prependPath))
+        {
+            string cur = psi.EnvironmentVariables["PATH"] ?? "";
+            psi.EnvironmentVariables["PATH"] = prependPath.TrimEnd('\\') + ";" + cur;
+        }
+        if (!string.IsNullOrEmpty(nodeExe)) psi.EnvironmentVariables["OA_NODE_EXE"] = nodeExe;
         return Process.Start(psi);
+    }
+
+    static string TailText(string path, int maxChars)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "";
+            string s = File.ReadAllText(path);
+            if (s.Length > maxChars) s = s.Substring(s.Length - maxChars);
+            return s.Replace("\r", " ").Replace("\n", " | ").Trim();
+        }
+        catch { return ""; }
+    }
+
+    static int FindProcPid(string procName)
+    {
+        foreach (ProcInfo p in AllProcesses())
+        {
+            if (string.Equals(p.Name, procName, StringComparison.OrdinalIgnoreCase)) return p.Pid;
+        }
+        return 0;
     }
 
     // ---------- stack bring-up ----------
@@ -553,7 +727,10 @@ static class OaSession
         }
         if (!File.Exists(UnlimitedExe)) { Log("unlimitedcode binary missing: " + UnlimitedExe); return; }
         int svcPid = JsonInt(ReadServiceJson(), "pid");
-        if (svcPid <= 0) { Log("unlimitedcode fallback skipped: no service pid"); return; }
+        if (svcPid <= 0) svcPid = FindProcPid("opencode-cli.exe");
+        // Last resort: tie the daemon to this host. StopEverything kills unlimitedcode by
+        // name when both apps are gone, and the host itself exits with the app.
+        if (svcPid <= 0) svcPid = Process.GetCurrentProcess().Id;
         try
         {
             Process p = StartHidden(UnlimitedExe, "daemon --parent-pid " + svcPid, Path.GetDirectoryName(UnlimitedExe));
@@ -573,9 +750,19 @@ static class OaSession
         if (TcpOpen(24210)) { Log("bridge 24210 already listening"); return; }
         string launcher = Path.Combine(Root, "run-bridge-hidden.cmd");
         if (!File.Exists(launcher)) { Log("bridge launcher missing: " + launcher); return; }
+        string node = FindNode24();
+        if (node == null)
+        {
+            Log("bridge node missing: no node.exe >= 24 in %LOCALAPPDATA%\\Programs\\nodejs, Program Files or PATH");
+        }
+        else
+        {
+            Log("bridge node: " + node + " (" + NodeVersion(node) + ")");
+        }
         try
         {
-            Process p = StartHidden("cmd.exe", "/d /c \"\"" + launcher + "\"\"", Root);
+            string nodeDir = node == null ? null : Path.GetDirectoryName(node);
+            Process p = StartHidden("cmd.exe", "/d /c \"\"" + launcher + "\"\"", Root, nodeDir, node);
             Log("started bridge launcher pid=" + (p == null ? 0 : p.Id));
         }
         catch (Exception ex) { Log("bridge start failed: " + ex.Message); return; }
@@ -584,7 +771,12 @@ static class OaSession
             Thread.Sleep(300);
             if (TcpOpen(24210)) break;
         }
-        if (!TcpOpen(24210)) { Log("bridge 24210 not listening after 6s"); return; }
+        if (!TcpOpen(24210))
+        {
+            string tail = TailText(Path.Combine(Root, "bridge.err.log"), 400);
+            Log("bridge 24210 not listening after 6s" + (tail.Length > 0 ? " · bridge.err.log: " + tail : ""));
+            return;
+        }
         for (int i = 0; i < 15; i++)
         {
             if (BridgeHealthy()) { Log("bridge 24210 up + healthy"); return; }
@@ -610,7 +802,8 @@ static class OaSession
                 return;
             }
         }
-        string node = FindOnPath("node.exe");
+        string node = FindNode24();
+        if (node == null) node = FindOnPath("node.exe");
         if (node == null) { Log("theme daemon skipped: node.exe missing"); return; }
         try
         {
@@ -628,6 +821,98 @@ static class OaSession
         EnsureRotation();
         EnsureBridge();
         EnsureThemeDaemon();
+    }
+
+    // OpenCode-only session: OpenCode Desktop spawns its own service + unlimitedcode plugin,
+    // but that plugin can fail or start late, leaving 42987 closed ("unlimitedcode not
+    // running") and the bridge 24210 down. Wait for the service, then top up both.
+    static void EnsureOpenCodeStack()
+    {
+        for (int i = 0; i < 40; i++)
+        {
+            if (ServiceUp()) break;
+            Thread.Sleep(500);
+        }
+        if (ServiceUp()) Log("opencode service up (desktop)");
+        else Log("opencode service not up after 20s");
+        EnsureRotation();
+        if (ServiceUp()) EnsureBridge();
+        else Log("bridge skipped: opencode service not up");
+    }
+
+    // Health guard: while the app stays open, bring back any piece that died (bridge 24210,
+    // rotator 42987, gateway 24180, magpie 3425) instead of letting the next request fail with
+    // "connectex: No connection could be made ... 127.0.0.1:24210".
+    static void StartHealthGuard(string mode, string procName)
+    {
+        Thread t = new Thread(delegate()
+        {
+            int ticks = 0;
+            while (AnyProcess(procName))
+            {
+                Thread.Sleep(4000);
+                ticks++;
+                if (!AnyProcess(procName)) break;
+                try
+                {
+                    if (mode == "antigravity")
+                    {
+                        if (!TcpOpen(24180)) { Log("health guard: gateway 24180 down, restarting"); EnsureGateway(); }
+                        if (!TcpOpen(42987)) { Log("health guard: unlimitedcode 42987 down, restarting"); EnsureRotation(); }
+                        if (!TcpOpen(24210)) { Log("health guard: bridge 24210 down, restarting"); EnsureBridge(); }
+                    }
+                    else
+                    {
+                        if (ticks < 2) continue;
+                        if (!ServiceUp()) continue;
+                        if (!TcpOpen(42987)) { Log("health guard: unlimitedcode 42987 down, restarting"); EnsureRotation(); }
+                        if (!TcpOpen(24210)) { Log("health guard: bridge 24210 down, restarting"); EnsureBridge(); }
+                    }
+                }
+                catch (Exception ex) { Log("health guard error: " + ex.Message); }
+            }
+        });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    static int RunDoctor()
+    {
+        try
+        {
+            IntPtr h = GetStdHandle(-11);
+            if (h == IntPtr.Zero || h == new IntPtr(-1)) AttachConsole(-1);
+        }
+        catch { }
+        string node = FindNode24();
+        string pathNode = FindOnPath("node.exe");
+        string launcher = Path.Combine(Root, "run-bridge-hidden.cmd");
+        string bridgeJs = Path.Combine(Root, "bridge.mjs");
+        string cli = FindOpencodeCli();
+        Console.WriteLine("oa-session doctor");
+        Console.WriteLine("  root            : " + Root);
+        Console.WriteLine("  node >= 24      : " + (node == null ? "(not found)" : node + "  " + NodeVersion(node)));
+        Console.WriteLine("  node in PATH    : " + (pathNode == null ? "(none)" : pathNode + "  " + NodeVersion(pathNode)));
+        Console.WriteLine("  antigravity exe : " + AgyExe + (File.Exists(AgyExe) ? "  [ok]" : "  [missing]"));
+        Console.WriteLine("  opencode exe    : " + OcExe + (File.Exists(OcExe) ? "  [ok]" : "  [missing]"));
+        Console.WriteLine("  opencode cli    : " + (cli ?? "(not found)"));
+        Console.WriteLine("  gateway exe     : " + GatewayExe + (File.Exists(GatewayExe) ? "  [ok]" : "  [missing]"));
+        Console.WriteLine("  unlimitedcode   : " + UnlimitedExe + (File.Exists(UnlimitedExe) ? "  [ok]" : "  [missing]"));
+        Console.WriteLine("  bridge launcher : " + launcher + (File.Exists(launcher) ? "  [ok]" : "  [missing]"));
+        Console.WriteLine("  bridge.mjs      : " + bridgeJs + (File.Exists(bridgeJs) ? "  [ok]" : "  [missing]"));
+        Console.WriteLine("  opencode service: " + (ServiceUp() ? "up" : "down"));
+        Console.WriteLine("  bridge /health  : " + (BridgeHealthy() ? "ok" : "down"));
+        Console.WriteLine("  ports           : 24180=" + (TcpOpen(24180) ? "open" : "closed") +
+            " 24210=" + (TcpOpen(24210) ? "open" : "closed") +
+            " 42987=" + (TcpOpen(42987) ? "open" : "closed") +
+            " 42988=" + (TcpOpen(42988) ? "open" : "closed") +
+            " 3425=" + (TcpOpen(3425) ? "open" : "closed"));
+        string berr = TailText(Path.Combine(Root, "bridge.err.log"), 400);
+        Console.WriteLine("  bridge.err.log  : " + (berr.Length == 0 ? "(empty)" : berr));
+        string slog = TailText(LogPath, 500);
+        Console.WriteLine("  session.log tail: " + (slog.Length == 0 ? "(empty)" : slog));
+        Console.Out.Flush();
+        return node == null ? 1 : 0;
     }
 
     class ProcInfo
@@ -792,6 +1077,7 @@ static class OaSession
             Log("Antigravity already running; adopting existing process");
             EnsureStackReady();
             StartShortcutGuard(agyProc);
+            StartHealthGuard("antigravity", agyProc);
             while (AnyProcess(agyProc)) Thread.Sleep(500);
             Log("Antigravity exited");
             Thread.Sleep(1200);
@@ -843,6 +1129,7 @@ static class OaSession
             return 1;
         }
         StartShortcutGuard(agyProc);
+        StartHealthGuard("antigravity", agyProc);
         while (AnyProcess(agyProc)) Thread.Sleep(500);
         Log("Antigravity exited");
         Thread.Sleep(1200);
@@ -861,7 +1148,9 @@ static class OaSession
         if (AnyProcess(OcProc))
         {
             Log("OpenCode already running; adopting existing process (" + OcProc + ")");
+            EnsureOpenCodeStack();
             StartShortcutGuard(OcProc);
+            StartHealthGuard("opencode", OcProc);
             while (AnyProcess(OcProc)) Thread.Sleep(500);
             Log("OpenCode exited");
             Thread.Sleep(1500);
@@ -892,7 +1181,9 @@ static class OaSession
             Log("OpenCode process did not appear: " + OcProc);
             return 1;
         }
+        EnsureOpenCodeStack();
         StartShortcutGuard(OcProc);
+        StartHealthGuard("opencode", OcProc);
         while (AnyProcess(OcProc)) Thread.Sleep(500);
         Log("OpenCode exited");
         Thread.Sleep(1500);

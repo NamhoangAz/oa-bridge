@@ -9,6 +9,6 @@ if not exist "%CSC%" (
   echo csc.exe not found - .NET Framework 4.x is required.
   exit /b 1
 )
-"%CSC%" /nologo /target:winexe /optimize+ /out:"%~dp0oa-session.exe" /r:System.Management.dll "%~dp0oa-session.cs"
+"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:"%~dp0oa-session.exe" /r:System.Management.dll "%~dp0oa-session.cs"
 if errorlevel 1 exit /b 1
 echo Built %~dp0oa-session.exe

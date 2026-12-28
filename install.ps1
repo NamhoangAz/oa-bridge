@@ -471,6 +471,22 @@ function Assert-NoStackAppRunning {
   }
 }
 
+function Find-UserNode24 {
+  # Node 24 the installer previously unpacked under %LOCALAPPDATA%\Programs\nodejs\<ver>:
+  # reuse it instead of re-downloading when the PATH node is an older system install.
+  $root = Join-Path $env:LOCALAPPDATA 'Programs\nodejs'
+  if (-not (Test-Path -LiteralPath $root)) { return $null }
+  $dirs = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+  foreach ($d in $dirs) {
+    $exe = Join-Path $d.FullName 'node.exe'
+    if (Test-Path -LiteralPath $exe) {
+      $v = (& $exe -v) 2>$null
+      if ($v -match '^v(\d+)\.' -and [int]$Matches[1] -ge 24) { return $exe }
+    }
+  }
+  return $null
+}
+
 function Ensure-Node {
   $cur = Get-Command node.exe -ErrorAction SilentlyContinue
   if ($cur) {
@@ -479,8 +495,22 @@ function Ensure-Node {
       Write-Ok "Node $v present ($($cur.Source))"
       return
     }
+    $userNode = Find-UserNode24
+    if ($userNode) {
+      $uv = (& $userNode -v) 2>$null
+      Add-UserPath (Split-Path -Parent $userNode)
+      Write-Ok "Node $uv present for this user ($userNode); PATH node is $v (< 24) and is skipped by the bridge launcher"
+      return
+    }
     Write-Warn2 "Node $v is older than 24 - installing Node.js 24 to the user profile"
   } else {
+    $userNode = Find-UserNode24
+    if ($userNode) {
+      $uv = (& $userNode -v) 2>$null
+      Add-UserPath (Split-Path -Parent $userNode)
+      Write-Ok "Node $uv present ($userNode)"
+      return
+    }
     Write-Info 'Node.js 24 not found - installing to the user profile'
   }
   Enable-Tls12

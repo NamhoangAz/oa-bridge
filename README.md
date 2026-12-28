@@ -13,15 +13,15 @@ Antigravity (model: deepseek-v4.1-flash-free)
               -> MASQUE pool (Cloudflare WARP, IPv6 /64, tự rotate khi 429)
 ```
 
-Kèm theo là `oa-session.exe` — lifecycle host: **mở Antigravity là tự bật đủ stack; đóng app là tắt phần stack của app đó** (mở Antigravity + OpenCode cùng lúc thì đóng một app không cắt app kia). **Không Startup, không scheduled task, không watchdog** — không có gì chạy nền khi hai app đóng.
+Kèm theo là `oa-session.exe` — lifecycle host: **mở Antigravity là tự bật đủ stack; đóng app là tắt phần stack của app đó** (mở Antigravity + OpenCode cùng lúc thì đóng một app không cắt app kia). **Không Startup, không scheduled task, không tiến trình nền khi hai app đóng** — health guard (v1.2.0) chỉ là thread bên trong `oa-session.exe` lúc app đang mở.
 
-## DEX Terminal — 1 file `.exe`, bấm 1 phát (v1.1.0)
+## DEX Terminal — 1 file `.exe`, bấm 1 phát (v1.2.0)
 
-`DEX-Terminal.exe` (release `v1.1.0`, 3.9 MB, build từ 4 file `DEX-*.cs` bằng `csc.exe` có sẵn của Windows) gộp toàn bộ kit thành **một chương trình console duy nhất** — trong exe nhúng sẵn `payload.zip` gồm `install.ps1`, `verify.ps1`, `uninstall.ps1` và `files\**`; không cần tải zip, không cần cài thêm runtime nào.
+`DEX-Terminal.exe` (release `v1.2.0`, 3.9 MB, build từ 4 file `DEX-*.cs` bằng `csc.exe` có sẵn của Windows) gộp toàn bộ kit thành **một chương trình console duy nhất** — trong exe nhúng sẵn `payload.zip` gồm `install.ps1`, `verify.ps1`, `uninstall.ps1` và `files\**`; không cần tải zip, không cần cài thêm runtime nào.
 
 ```powershell
 # tải từ release (hoặc dùng dist\DEX-Terminal.exe trong repo)
-gh release download v1.1.0 -R NamhoangAz/oa-bridge -p DEX-Terminal.exe
+gh release download v1.2.0 -R NamhoangAz/oa-bridge -p DEX-Terminal.exe
 .\DEX-Terminal.exe
 ```
 
@@ -33,12 +33,21 @@ gh release download v1.1.0 -R NamhoangAz/oa-bridge -p DEX-Terminal.exe
   5. Kiểm chứng (`verify.ps1`: PASS/FAIL/SKIP)
   6. Hoàn tất
 - **Các lần sau** đã cài đủ: vào thẳng **menu số** (gõ số rồi Enter; nối chuỗi số để chạy liền, ví dụ `14` = cài đặt toàn bộ xong mở Antigravity):
-  `[1] Cài đặt toàn bộ` · `[2] Kiểm chứng` · `[3] Dọn tiến trình` · `[4] Mở Antigravity` · `[5] Mở OpenCode` · `[6] Gỡ cài đặt` · `[7] Xem log` · `[8] Làm mới` · `[0] Thoát`
+  `[1] Cài đặt toàn bộ` · `[2] Kiểm chứng` · `[3] Dọn tiến trình` · `[4] Mở Antigravity` · `[5] Mở OpenCode` · `[6] Gỡ cài đặt` · `[7] Xem log` · `[8] Làm mới` · `[9] Mở cả hai app` · `[0] Thoát`
 - **Home**: `%LOCALAPPDATA%\DEX` — chứa `DEX-Terminal.exe`, `payload\<version>\` (payload giải nén), `logs\dex-<timestamp>.log`, `install-dir.txt` (runtime đang dùng). Tên thư mục runtime luôn kết thúc bằng `oa-bridge`.
 - **Không khởi động cùng Windows**: DEX không tạo Startup entry/task nào; ngược lại nó xoá `agy-byom.vbs`, `AntigravityCustomTheme.lnk`, shortcut `dex`+`terminal`/`oa-bridge` trong Startup và task `OA-Bridge-Stack`. Đóng app là stack tắt sạch; tiến trình con của DEX (`install/verify/uninstall.ps1`) nằm trong job object `KILL_ON_JOB_CLOSE` nên chết theo DEX; app mở bằng `[4]`/`[5]` vẫn do `oa-session.exe` quản lý vòng đời.
 - **Gỡ**: menu `[6]` (hỏi `y/N`, sau đó hỏi xoá luôn DEX) hoặc `DEX-Terminal.exe --uninstall` (giữ DEX) / `--purge` (xoá luôn DEX). Vì exe đang chạy nằm trong home, phần xoá home được giao cho tiến trình `cmd` tạo qua WMI (`Win32_Process.Create`, fallback scheduled task `DEX-Terminal-Cleanup`), chạy sau khi DEX thoát ~2s để không bị job object giết và không bị khoá file.
 
-**Cờ dòng lệnh**: `--auto`/`--install`, `--menu`, `--verify`, `--cleanup`/`--kill`, `--kill-dry`, `--uninstall`, `--purge`, `--status`, `--yes`/`-y`, `--install-dir <path>`, `--no-stop`, `--no-menu`, `--no-self-install`, `--no-shortcuts`, `--plain`, `--help`/`-h`, `--version`/`-v`. `--help` in bảng đầy đủ.
+**Cờ dòng lệnh**: `--auto`/`--install`, `--menu`, `--verify`, `--cleanup`/`--kill`, `--kill-dry`, `--uninstall`, `--purge`, `--status`, `--start`, `--open <antigravity|opencode|both>`, `--open=<app>`, `--doctor`, `--yes`/`-y`, `--install-dir <path>`, `--no-stop`, `--no-menu`, `--no-self-install`, `--no-shortcuts`, `--plain`, `--help`/`-h`, `--version`/`-v`. `--help` in bảng đầy đủ.
+
+**Có gì mới ở v1.2.0** — sửa đúng lỗi `Post "http://127.0.0.1:24210/v1/chat/completions": dial tcp 127.0.0.1:24210: connectex: No connection could be made because the target machine actively refused` (ocfree) và `unlimitedcode` không chạy:
+
+- **Nguyên nhân 24210 refused:** `run-bridge-hidden.cmd` cũ hardcode `C:\Program Files\nodejs\node.exe` bất kể version. Máy có Node cũ ở đó (dù `install.ps1` đã cài Node 24 vào `%LOCALAPPDATA%\Programs\nodejs\<ver>` + User PATH) → `bridge.mjs` (cần Node >= 24) chết ngay → cổng 24210 không mở. Launcher mới chọn node theo thứ tự: `OA_NODE_EXE` (oa-session truyền) → `%LOCALAPPDATA%\Programs\nodejs\*\node.exe` → `%LOCALAPPDATA%\Programs\nodejs\node.exe` → `Program Files` → `Program Files (x86)` → `where node.exe`; chỉ nhận **major >= 24** (kiểm bằng `node -v`), ghi node đã chọn vào `bridge.log`, thiếu node ghi `bridge.err.log`. `install.ps1` thêm `Find-UserNode24`: tái dùng Node 24 đã tải trong user profile thay vì tải lại, và cảnh báo PATH node cũ bị bỏ qua.
+- **OpenCode-only thiếu stack:** `oa-session.exe opencode` giờ chờ OpenCode service lên (tối đa 20s), rồi tự bật bù `unlimitedcode` 42987 (`EnsureRotation` fallback pid: `service.json` → `opencode-cli.exe` → chính host) và bridge 24210 nếu plugin không spawn hoặc spawn trượt.
+- **Health guard khi app đang mở:** thread trong `oa-session.exe` kiểm 4s/lần — Antigravity: gateway 24180 / `unlimitedcode` 42987 / bridge 24210; OpenCode: 42987 / 24210 (chờ service up). Cái nào chết thì tự bật lại (log `health guard: ... down, restarting`); đóng app là host thoát, không còn gì chạy nền.
+- **Shortcut sót ngoài luồng:** `EnsureShortcuts` quét thêm taskbar pinned (`%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`), Desktop (thường + OneDrive) và **toàn bộ `Programs` đệ quy**; `.lnk` nào tên chứa `antigravity`/`opencode` mà target trỏ thẳng `Antigravity.exe`/`Antigravity IDE.exe`/`OpenCode.exe`/`opencode-desktop.exe` đều bị sửa về `oa-session.exe`.
+- **Chẩn đoán:** `DEX-Terminal.exe --doctor` chạy `oa-session.exe doctor` (node >= 24 tìm thấy + node trên PATH, đường dẫn từng exe, service up/down, bridge `/health`, các cổng 24180/24210/42987/42988/3425, tail `bridge.err.log` + `session.log`; exit 1 nếu không có node 24).
+- **Mở app bằng lệnh:** `DEX-Terminal.exe --start` (= `--open antigravity`), `--open opencode`, `--open both` (hoặc menu `[9]`): thiếu thành phần thì chạy pipeline trước, mở app, rồi chờ tối đa 45s đủ cổng (antigravity: 24180+24210+42987; opencode: 42987+24210), in OK/FAIL từng cổng và gợi ý `--doctor`.
 
 **Biến môi trường**: `DEX_HOME` (đổi home), `DEX_KILL_EXCLUDE` / `OA_KILL_EXCLUDE` (tên tiến trình không được dừng — dùng khi test trên máy đang chạy OpenCode/Antigravity), `DEX_NO_SHORTCUTS=1`, `DEX_NO_SELF_INSTALL=1`, `NO_COLOR=1`.
 
@@ -109,17 +118,17 @@ oa-bridge\  (repo root)
   verify.ps1                         kiểm chứng tĩnh + live (-Chat)
   DEX-UI.cs / DEX-Core.cs / DEX-Pipeline.cs / DEX-Main.cs   nguồn DEX Terminal (C# 5, partial class Dex)
   build-dex-terminal.ps1 / .cmd      build dist\DEX-Terminal.exe (nhúng payload.zip bằng csc.exe)
-  dist\DEX-Terminal.exe              thành phẩm 1 file (3.945.984 bytes ở v1.1.0)
+  dist\DEX-Terminal.exe              thành phẩm 1 file (3.957.248 bytes ở v1.2.0)
   README.md                          tài liệu này
   LICENSE                            MIT
   MANIFEST.sha256.txt                SHA-256 mọi file trong kit
   files\
     bridge.mjs                       bridge OpenAI-compatible (Node >= 24, không dependency ngoài; có sanitize skill catalog)
-    run-bridge-hidden.cmd            launcher ẩn oa-session.exe gọi
+    run-bridge-hidden.cmd            launcher ẩn oa-session.exe gọi (chọn node.exe >= 24, log vào bridge.log/bridge.err.log)
     start-bridge.cmd                 chạy bridge thủ công
     retry-opencode.cmd               xoá cooldown bridge (POST /cooldown/clear)
     oa-session.cs                    nguồn C# của lifecycle host (portable + magpie + guard 2 chiều)
-    oa-session.exe                   bản build từ oa-session.cs (csc .NET 4.x, 28.160 bytes)
+    oa-session.exe                   bản build từ oa-session.cs (csc .NET 4.x, 34.816 bytes)
     build-oa-session.cmd             build lại oa-session.exe bằng csc có sẵn của Windows
     llm-bridge.md                    agent OpenCode cho bridge (partial deny — xem 8.3)
     config.template.json             mẫu config bridge (skillRead tắt sẵn)
@@ -191,7 +200,7 @@ Lần đầu chạy trên máy trắng, installer tải: OpenCode Desktop 2.2.7 
 
 1. **Từ chối nếu app đang chạy**: `Antigravity`, `Antigravity IDE`, `OpenCode`, `opencode-desktop`, `opencode-cli`, `unlimitedcode`, `magpie`, `magpie-bun`, `agy-byom` — phải đóng trước để không đụng file đang khoá.
 2. **Auto-install điều kiện thiếu** (bỏ qua bằng `-NoAutoInstall`) — mỗi bước tự bỏ qua nếu đã có:
-   - `Ensure-Node`: nếu không có `node.exe` >= 24 → tải `SHASUMS256.txt` + `node-v24.x-win-x64.zip` từ `nodejs.org/dist/latest-v24.x/`, verify SHA-256, giải nén `%LOCALAPPDATA%\Programs\nodejs\<node-v...-win-x64>\`, thêm vào User PATH (và PATH tiến trình hiện tại để `npx` chạy ngay).
+   - `Ensure-Node`: nếu PATH đã có `node.exe` >= 24 thì giữ nguyên; nếu PATH là node cũ (< 24) nhưng `%LOCALAPPDATA%\Programs\nodejs\<ver>` đã có Node 24 (`Find-UserNode24`) thì tái dùng, thêm lại vào User PATH và cảnh báo node PATH bị launcher bỏ qua; chỉ khi chưa có mới tải `SHASUMS256.txt` + `node-v24.x-win-x64.zip` từ `nodejs.org/dist/latest-v24.x/`, verify SHA-256, giải nén `%LOCALAPPDATA%\Programs\nodejs\<node-v...-win-x64>\`, thêm vào User PATH (và PATH tiến trình hiện tại để `npx` chạy ngay).
    - `Ensure-Antigravity`: nếu chưa có `Antigravity.exe` → metadata từ `winget show --id Google.Antigravity` hoặc bản ghim 2.43.1, tải + verify SHA-256, chạy `/S` (fallback `/currentuser /S`), chờ exe xuất hiện.
    - `Ensure-OpenCode`: nếu chưa có OpenCode Desktop → tải bản ghim `2.2.7` (verify SHA-256), chạy `/S`, chờ `OpenCode.exe`; sau đó (kể cả khi máy đã có sẵn OpenCode) đóng băng updater: `resources\app-update.yml` → feed chết `http://127.0.0.1:9/opencode-updates-frozen`, backup bản gốc `app-update.yml.original`.
    - Kiểm tra lại app đang chạy lần nữa (installer có thể để lại tiến trình nền).
@@ -247,29 +256,30 @@ Kỳ vọng: bridge 200 trong vài giây; gateway trả `modelVersion: ocfree/de
 
 ## 7. Vòng đời tiến trình — `oa-session.exe`
 
-Nguồn: `oa-session.cs` — hợp nhất bản máy gốc (magpie 3425 tùy chọn, `OpenCode.exe.lnk` routing, guard OpenCode-đang-mở) với bản portable (**dò nhiều đường dẫn cài Antigravity/OpenCode**, hỗ trợ cả `opencode-desktop.exe` lẫn `OpenCode.exe` cũ, tìm `node.exe` trên PATH cho theme daemon, tên tiến trình OpenCode theo file exe tìm được, `FindOpencodeCli` nhiều candidate + `%APPDATA%\ai.opencode.desktop\cli\**`). Build lại: chạy `files\build-oa-session.cmd` (dùng `csc.exe` của .NET Framework 4.x có sẵn trong Windows).
+Nguồn: `oa-session.cs` — hợp nhất bản máy gốc (magpie 3425 tùy chọn, `OpenCode.exe.lnk` routing, guard OpenCode-đang-mở) với bản portable (**dò nhiều đường dẫn cài Antigravity/OpenCode**, hỗ trợ cả `opencode-desktop.exe` lẫn `OpenCode.exe` cũ, tên tiến trình OpenCode theo file exe tìm được, `FindOpencodeCli` nhiều candidate + `%APPDATA%\ai.opencode.desktop\cli\**`) cùng bản v1.2.0 (**`FindNode24` chọn node >= 24**, truyền `OA_NODE_EXE` cho launcher, health guard, `EnsureOpenCodeStack`, quét shortcut taskbar/Start Menu đệ quy, `doctor`). Build lại: chạy `files\build-oa-session.cmd` (dùng `csc.exe` của .NET Framework 4.x có sẵn trong Windows, `/codepage:65001`).
 
-Các chế độ: `oa-session.exe antigravity` | `opencode` | `cleanup` | `repair`.
+Các chế độ: `oa-session.exe antigravity` | `opencode` | `cleanup` | `repair` | `doctor`.
 
 ### Mở Antigravity (`antigravity`)
 
 1. `EnsureShortcuts(false)` — sửa mọi shortcut về `oa-session.exe` (ReadOnly).
-2. Nếu Antigravity đang chạy sẵn (mở bằng đường khác): nhận nuôi, gọi `EnsureStackReady()` bật bù stack, rồi vẫn dọn khi app đóng.
+2. Nếu Antigravity đang chạy sẵn (mở bằng đường khác): nhận nuôi, gọi `EnsureStackReady()` bật bù stack, bật health guard, rồi vẫn dọn khi app đóng.
 3. `EnsureStackReady()` theo thứ tự:
    1. **Magpie** (tùy chọn) `%LOCALAPPDATA%\Programs\magpie\magpie.exe serve --web=127.0.0.1:3430` → chờ 3425 (tối đa 30s). Máy không cài magpie thì chỉ ghi log `magpie binary missing` rồi đi tiếp — stack vẫn lên bằng đường OpenCode free.
    2. Gateway `agy-byom.exe serve` → chờ 24180 (tối đa 7,5s).
    3. OpenCode service `opencode-cli.exe serve --service` → chờ `/api/info` 200 (tối đa 20s). `opencode-cli.exe` được tìm trong `%APPDATA%\ai.opencode.desktop\cli\**\opencode-cli.exe` (bản mới nhất), `%LOCALAPPDATA%\Programs\ai.opencode.desktop\opencode-cli.exe` (OpenCode 2.6+), `...\resources\opencode-cli.exe` (2.2.x), hoặc `Programs\OpenCode\...`.
    4. UnlimitedCode 42987: chờ plugin của service tự spawn (6s); nếu chưa lên thì tự spawn `unlimitedcode.exe daemon --parent-pid <pid service>`.
-   5. Bridge: chạy `run-bridge-hidden.cmd` → chờ 24210 và `/health` có `"ok":true`.
-   6. Theme daemon `%USERPROFILE%\antigravity-custom-theme-mod\daemon\theme_daemon.js` (nếu tồn tại — tùy chọn, máy mới không có thì bỏ qua).
+   5. Bridge: `FindNode24()` chọn node >= 24 (ưu tiên `%LOCALAPPDATA%\Programs\nodejs\*\node.exe` sort giảm dần → `Programs\nodejs\node.exe` → `Program Files` → `Program Files (x86)` → PATH; cache static), log `bridge node: <path> (<version>)`, truyền `OA_NODE_EXE` + prepend PATH cho `cmd.exe /d /c run-bridge-hidden.cmd` → chờ 24210 và `/health` có `"ok":true`; không lên sau 6s thì log kèm tail `bridge.err.log`.
+   6. Theme daemon `%USERPROFILE%\antigravity-custom-theme-mod\daemon\theme_daemon.js` (nếu tồn tại — tùy chọn, máy mới không có thì bỏ qua; chạy bằng `FindNode24()`).
 4. Mở `Antigravity.exe --remote-debugging-port=0` với working dir riêng và env:
    `CLOUD_CODE_URL=http://127.0.0.1:24180`, `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:24180`, `AICODE_ENDPOINT_URL=http://127.0.0.1:24180`, `GEMINI_API_KEY=agy-byom-local` (nếu chưa set), `AGY_CA_CERT` + `SSL_CERT_FILE=%APPDATA%\agy-byom\certs\ca-bundle.pem` (nếu cert tồn tại).
 5. Thread guard 2,5s: mỗi lần Antigravity tự tạo lại shortcut trỏ thẳng exe → sửa lại về `oa-session.exe`.
-6. Khi Antigravity thoát → chờ 1,2s → `StopEverything()`.
+6. **Health guard** (thread 4s/lần, chỉ khi app còn mở): gateway 24180 / `unlimitedcode` 42987 / bridge 24210 cái nào chết thì tự bật lại (`health guard: ... down, restarting`).
+7. Khi Antigravity thoát → chờ 1,2s → `StopEverything()`.
 
 ### Mở OpenCode (`opencode`)
 
-Sửa shortcut, mở/nhận nuôi `opencode-desktop.exe` (hoặc `OpenCode.exe` bản cũ — tên tiến trình lấy từ file exe tìm được), chỉ chờ tới khi app đóng rồi `StopEverything()`. (OpenCode Desktop tự spawn service + UnlimitedCode.)
+Sửa shortcut, mở/nhận nuôi `opencode-desktop.exe` (hoặc `OpenCode.exe` bản cũ — tên tiến trình lấy từ file exe tìm được). `EnsureOpenCodeStack()`: chờ OpenCode service lên (`ServiceUp`, tối đa 20s) → `EnsureRotation()` (bật `unlimitedcode` 42987 nếu plugin chưa spawn; pid fallback `service.json` → `opencode-cli.exe` → host) → nếu service up thì `EnsureBridge()` (24210, kèm `FindNode24`). Health guard `mode=opencode`: sau 2 tick và khi service up, tự bật lại 42987/24210 nếu chết. Chờ tới khi app đóng rồi `StopEverything()`.
 
 ### Đóng app → tắt phần stack của app đó (`StopEverything`)
 
@@ -289,13 +299,17 @@ Guard 2 chiều: `AnyAntigravity()` và `AnyOpenCode()` (dò `OpenCode`, `openco
 
 Lý do: Antigravity gọi free model qua bridge → OpenCode service → UnlimitedCode, nên khi OpenCode app đóng nhưng Antigravity còn mở thì service/MCP/UnlimitedCode phải sống tiếp (`log: OpenCode or Antigravity still open; keeping opencode service + mcp + unlimitedcode`). Ngược lại đóng Antigravity khi OpenCode mở thì gateway/bridge/magpie chết, OpenCode tự lo service của nó. Mục nào bị bỏ qua được ghi log (`Antigravity still open; keeping gateway + bridge + magpie`).
 
-Mutex `Local\OaSession-Antigravity` / `Local\OaSession-OpenCode` chống mở trùng host. Không có Startup entry, không scheduled task, không watchdog.
+Mutex `Local\OaSession-Antigravity` / `Local\OaSession-OpenCode` chống mở trùng host. Không có Startup entry, không scheduled task, không tiến trình nền khi app đóng (health guard là thread trong host, chết cùng app).
 
 ### Repair
 
-`oa-session.exe repair` = `EnsureShortcuts(true)`. Chạy khi app vừa cài lại và ghi đè shortcut. Ghi log vào `%USERPROFILE%\oa-bridge\session.log` (chỉ ghi lúc start/stop/sửa shortcut, không polling).
+`oa-session.exe repair` = `EnsureShortcuts(true)`: sửa shortcut Desktop (thường + OneDrive), Start Menu (`Antigravity.lnk`, `OpenCode.lnk`, `OpenCode\Mở OpenCode.lnk`), rồi quét catch-all **taskbar pinned** (`%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`), Desktop và toàn bộ `Programs` đệ quy — `.lnk` tên chứa `antigravity`/`opencode` trỏ thẳng `Antigravity.exe`/`Antigravity IDE.exe`/`OpenCode.exe`/`opencode-desktop.exe` bị sửa về `oa-session.exe`. Chạy khi app vừa cài lại và ghi đè shortcut. Ghi log vào `%USERPROFILE%\oa-bridge\session.log` (chỉ ghi lúc start/stop/sửa shortcut/health guard).
 
-> Lưu ý: `files\oa-session.exe` trong kit (28.160 bytes, build từ `files\oa-session.cs` bằng `csc.exe` 4.0.30319) đã được chạy thử ở chế độ mode lạ (exit 2, ghi `session.log`) trên máy build; chưa chạy `antigravity/opencode/repair` từ bản kit này để tránh đụng shortcut/stack đang hoạt động của máy gốc — trên máy đích `install.ps1` sẽ chạy `repair` thật, và lần mở app đầu tiên sẽ chạy thật `EnsureStackReady()` + guard 2 chiều.
+### Doctor
+
+`oa-session.exe doctor` (hoặc `DEX-Terminal.exe --doctor`): in node >= 24 tìm thấy + node trên PATH, exe Antigravity/OpenCode/CLI/gateway/unlimitedcode/bridge launcher/bridge.mjs, service up/down, bridge `/health`, cổng 24180/24210/42987/42988/3425, tail `bridge.err.log` và `session.log`; exit 1 nếu không có Node >= 24. Không tạo tiến trình, không sửa gì.
+
+> Lưu ý: `files\oa-session.exe` trong kit (34.816 bytes, build từ `files\oa-session.cs` bằng `csc.exe` 4.0.30319 `/codepage:65001`) đã được test thật trên máy local bằng bản copy ở `%TEMP%` (xem mục 12): mở Antigravity → đủ 24180/24210/42987/3425 + `/health` ok → giết bridge → health guard bật lại sau 4,6s → đóng app → host thoát, dọn sạch; host stack của phiên hiện tại giữ nguyên.
 
 ---
 
@@ -445,10 +459,13 @@ Bản đúng trong kit: deny từng tool nguy hiểm `bash`, `edit`, `write`, `p
 | Triệu chứng | Nguyên nhân thường gặp | Cách sửa |
 |---|---|---|
 | Antigravity báo `Post http://127.0.0.1:24180/... connection refused` | Stack chưa bật: Antigravity được mở bằng shortcut trỏ thẳng exe (bị app ghi đè) hoặc gateway không lên | Mở Antigravity bằng shortcut Desktop; chạy `oa-session.exe repair`; xem `%USERPROFILE%\oa-bridge\session.log` |
+| `ocfree` báo `Post "http://127.0.0.1:24210/v1/chat/completions": dial tcp 127.0.0.1:24210: connectex: No connection could be made because the target machine actively refused` | Node cũ nằm ở `C:\Program Files\nodejs\node.exe` che Node 24 (launcher bản cũ hardcode đường này) → `bridge.mjs` chết ngay, hoặc bridge chết trong lúc app mở | Chạy `DEX-Terminal.exe --doctor` (xem `node >= 24`, `bridge /health`, `bridge.err.log`); v1.2.0 launcher tự chọn node >= 24, `session.log` ghi `bridge node: ...`; health guard tự bật lại bridge sau ~4s; cập nhật bằng `DEX-Terminal.exe` bản mới (pipeline thay `run-bridge-hidden.cmd` + `oa-session.exe`) |
+| Mở OpenCode một mình nhưng `unlimitedcode` không chạy | Plugin chưa spawn hoặc service OpenCode lên muộn | v1.2.0: `oa-session.exe opencode` tự chờ service rồi bật `unlimitedcode` 42987 (`EnsureOpenCodeStack`) + health guard; kiểm `DEX-Terminal.exe --doctor` |
+| Shortcut trên taskbar / Start Menu lồng mở app mà stack không bật | Shortcut trỏ thẳng `Antigravity.exe`/`OpenCode.exe` ngoài danh sách cũ | `oa-session.exe repair` (v1.2.0 quét cả taskbar pinned + `Programs` đệ quy) hoặc mở app qua `DEX-Terminal.exe --start` / `--open` |
 | Model không hiện trong picker Antigravity | Chưa `sync-antigravity` sau khi merge config, hoặc Antigravity chưa reload catalog | Chạy `agy-byom.exe serve` (hoặc mở Antigravity), `agy-byom.exe sync-antigravity`, đóng/mở lại Antigravity |
 | 429 `FreeUsageLimitError` liên tục, hop count tăng vọt | `llm-bridge.md` bị deny-all → tool rỗng → 429 giả; hoặc thật sự hết quota IP | Khôi phục `llm-bridge.md` từ kit; `verify.ps1`; xem mục 9 |
 | Bridge `/health` có `opencodeReachable:false` | `service.json` cũ/không đúng, OpenCode service chưa chạy | Mở OpenCode Desktop một lần rồi đóng; mở lại Antigravity |
-| `bridge 24210 not listening` trong `session.log` | Thiếu Node, thiếu `run-bridge-hidden.cmd`, hoặc port 24210 bị chiếm | `verify.ps1`; xem `bridge.err.log`; `netstat -ano | findstr 24210` |
+| `bridge 24210 not listening` trong `session.log` | Thiếu Node >= 24 (PATH node cũ bị launcher bỏ qua), thiếu `run-bridge-hidden.cmd`, hoặc port 24210 bị chiếm | `DEX-Terminal.exe --doctor`; xem `bridge.log`/`bridge.err.log` (launcher ghi node đã chọn hoặc lỗi thiếu node); `verify.ps1`; `netstat -ano | findstr 24210` |
 | `agy-byom install` (npx) lỗi | Mạng chặn npm registry hoặc chưa có `npx` | Cài Node 24 LTS; chạy tay `npx -y agy-byom@latest install --no-restart` xem log |
 | Sau khi đóng app vẫn còn `node.exe`/`opencode-cli.exe` | App được mở không qua `oa-session.exe` (ví dụ shortcut bị ghi đè) | `oa-session.exe cleanup`; `oa-session.exe repair` |
 | `verify.ps1` báo `ocfree alias is '...lash-free'` | Config cũ có typo alias | Vẫn chạy được (Antigravity gọi theo `id`); muốn sạch thì chạy lại `install.ps1 -Force` hoặc sửa tay alias rồi restart gateway |
@@ -503,11 +520,21 @@ Bản đúng trong kit: deny từng tool nguy hiểm `bash`, `edit`, `write`, `p
 - `install.ps1 -StopRunningApps`: AST sạch (5.872 token), đã chạy thật đường `install.ps1` qua DEX pipeline với exclude → không từ chối dù host OpenCode đang chạy.
 - Menu số: test pipe `8\n0\n` (làm mới rồi thoát), `7\n\n0\n` (xem log + Enter gate), `0`; nhánh `?`/`help` in trợ giúp menu.
 
+**Kiểm chứng v1.2.0 — fix bridge 24210 refused + health guard + `--open`/`--doctor` (chạy thật trên máy local):**
+- Build: `files\oa-session.exe` 34.816 bytes SHA-256 `9685B72203650F7DED3C7541A792A4BBF6377653D904D3BC5D7E1CF53239E01E`; `dist\DEX-Terminal.exe` 3.957.248 bytes SHA-256 `7DC1E1B4FC14E6226D1AA10AD22A161C7EE67FA715159495940A5BAA3B23590C`; payload.zip 3.892.446 bytes / 17 entry. `--version` = `DEX Terminal v1.2.0`; `--help` có `--start`/`--open`/`--doctor`/`[9]`.
+- `run-bridge-hidden.cmd` (temp): với `OA_NODE_EXE` chỉ định và khi không đặt biến → tự tìm `C:\Program Files\nodejs\node.exe` v24.19.0; log `bridge launcher: node="..."` + fake bridge `node=v24.19.0`; không có node → ghi `bridge.err.log` + exit 1.
+- `oa-session.exe doctor` từ bản copy: in đủ node >= 24, exe, service up, bridge `/health`, ports, log tail; exit 0 (exit 1 nếu thiếu node). `DEX-Terminal.exe --doctor --install-dir <temp>` chạy `oa-session.exe doctor` và in kết luận ✔/✖.
+- `install.ps1` AST 0 lỗi (6.048 token) sau `Find-UserNode24`.
+- **End-to-end thật** (bản copy trong `%TEMP%\oatest-*\oa-bridge\`, snapshot + restore 70 `.lnk` Desktop/OneDrive/Start Menu/taskbar trước–sau, host stack giữ nguyên): `oa-session.exe antigravity` → Antigravity mở thật, `24180=True 24210=True 42987=True 3425=True`; `session.log`: `bridge node: C:\Program Files\nodejs\node.exe (v24.19.0)`, `started bridge launcher`, bridge `/health` = `{"ok":true,...,"opencodeReachable":true,...}`; giết bridge → health guard bật lại sau 4,6s, `/health` ok trở lại; đóng Antigravity → host exit 0, dọn 24180/24210/3425, host `opencode-cli`/`unlimitedcode` pid giữ nguyên trước/sau.
+- `verify.ps1 -InstallDir C:\Users\anhnh\oa-stack\oa-bridge`: PASS=34 FAIL=0 SKIP=1 (stack đang tắt).
+
 **Chưa kiểm chứng được (giới hạn):**
 - **Chưa chạy `install.ps1` end-to-end trên một máy Windows sạch** (máy trắng không có Node/Antigravity/OpenCode): môi trường hiện tại chỉ có máy local này, đã cài sẵn cả ba và đang chạy stack nên `Assert-NoStackAppRunning` chặn. Vì vậy các bước thật sự tải + cài (chạy `opencode-desktop-2.2.7.exe /S`, `Antigravity-x64.exe /S`, giải nén Node 24 + sửa User PATH, `npx agy-byom install` lần đầu, `bootstrap.ps1` qua `irm | iex` từ GitHub) mới được kiểm qua **từng phần rời** (URL trả đúng Content-Length, bản OpenCode 2.2.7 đã cài thật trên máy này đúng 2.2.7, SHA-256 các installer khớp pin, hàm download/verify/lock/merge chạy thật) — **chưa phải một lần cài liền mạch từ số 0**. Lần chạy đầu trên máy đích có thể cần sửa một chi tiết môi trường (cờ silent của installer Antigravity/OpenCode, thời gian chờ, antivirus chặn tải).
 - `StopEverything` guard 2 chiều (đóng 1 app giữ stack của app kia) đã verify ở mức code + build, chưa có phiên live nào đóng/mở xen kẽ Antigravity ↔ OpenCode trên máy đích.
-- `oa-session.exe` bản kit chưa chạy các mode `antigravity`/`opencode`/`repair` trên máy build (tránh đụng shortcut/stack thật); máy đích sẽ chạy thật ở bước `repair` của `install.ps1` và lần mở app đầu tiên.
+- `oa-session.exe` v1.2.0 đã chạy thật mode `antigravity` + health guard + `doctor` từ bản copy ở `%TEMP%`; mode `opencode` (EnsureOpenCodeStack + health guard mode opencode) chưa chạy end-to-end vì host phiên này đang là OpenCode (mở thêm OpenCode mới sẽ đụng phiên hiện tại); `repair` đã chạy qua `EnsureShortcuts` trong lần test Antigravity (log sửa shortcut rồi restore từ snapshot).
+- **Chưa có log từ máy người dùng bị lỗi** (`session.log`/`bridge.err.log`/`bridge.log`): root cause (Node cũ ở `C:\Program Files\nodejs` che Node 24 user-profile trong launcher cũ + OpenCode-only thiếu bridge/unlimitedcode + shortcut ngoài danh sách cũ + không có health guard) rút từ đọc code và tái hiện luồng tương ứng trên máy local; nếu máy đích vẫn lỗi, chạy `DEX-Terminal.exe --doctor` gửi lại output.
 - **`--uninstall` / `--purge` chạy thật (non-dry) chưa thực hiện trên máy local**: máy này đang là host của phiên OpenCode (oa-session → OpenCode → opencode-cli → unlimitedcode) nên gỡ thật sẽ cắt phiên đang chạy; mới kiểm qua `uninstall.ps1 -DryRun`, xác nhận `n` (huỷ), và harness job object cho cơ chế xoá home sau khi thoát. Lần chạy purge thật đầu tiên nên thực hiện khi host đã đóng hoặc trên máy đích.
 - **Chưa test `DEX-Terminal.exe` trên máy trắng hoàn toàn** (không có Node/Antigravity/OpenCode): pipeline 6 bước đã chạy thật trên máy đã cài sẵn stack (idempotent, 9.7s); các bước tải/cài installer lớn vẫn là kiểm chứng từng phần như mục trên.
-- **Chưa test mở app [4]/[5] bằng DEX**: trên máy host không mở Antigravity/OpenCode mới để tránh đụng phiên hiện tại; `OpenApp` chỉ chạy `oa-session.exe antigravity|opencode` (cùng lệnh với shortcut đã kiểm chứng).
+- **Chưa test `--start`/`--open`/`[9]`/`[4]`/`[5]` của DEX trên host thật**: trên máy host không mở Antigravity/OpenCode mới để tránh đụng phiên hiện tại; đã test `--doctor`, `--version`, `--help`, `--status` và `RunOpenMode`/`WaitStackHealthy` qua build + đọc code; `OpenApp` chỉ gọi `oa-session.exe antigravity|opencode` (đúng lệnh đã chạy thật từ bản copy).
+- **Chưa test nâng cấp v1.1.0 → v1.2.0 khi `oa-session.exe` runtime đang bị host khoá**: trên máy đích, chạy `DEX-Terminal.exe v1.2.0` → `[1]`/`--auto` (pipeline stage 1 dừng `oa-session` + stack) rồi cài đè `oa-session.exe`/`run-bridge-hidden.cmd` mới; DEX `--doctor` trên runtime cũ sẽ báo `Chưa có runtime`/exit 1 cho tới khi pipeline chạy xong.
 - Nếu cần V chạy trực tiếp trên máy đích: mở phiên UltraViewer/remote tới máy đó và đưa đường vào; V sẽ chạy `bootstrap.ps1` → `verify.ps1 -Chat` và xử lý các lỗi môi trường tại chỗ.

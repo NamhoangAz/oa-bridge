@@ -15,15 +15,25 @@ using System.Threading;
 
 static partial class Dex
 {
-    const string Version = "1.1.0";
+    const string Version = "1.2.0";
     const string ExeName = "DEX-Terminal.exe";
 
     class Options
     {
         public bool Help, ShowVersion, Status, KillDry, Auto, Menu, Verify, Cleanup, Uninstall, Purge, Yes;
-        public bool NoStop, NoMenu, NoSelfInstall, NoShortcuts, Plain;
+        public bool NoStop, NoMenu, NoSelfInstall, NoShortcuts, Plain, Doctor;
+        public string OpenMode;
         public string InstallDir;
         public bool HasInstallDir { get { return !string.IsNullOrEmpty(InstallDir); } }
+    }
+
+    static string NormalizeOpenMode(string raw)
+    {
+        string m = (raw ?? "").Trim().ToLowerInvariant();
+        if (m == "antigravity" || m == "agy") return "antigravity";
+        if (m == "opencode" || m == "oc") return "opencode";
+        if (m == "both" || m == "all") return "both";
+        return null;
     }
 
     static Options ParseArgs(string[] args, out string error)
@@ -50,6 +60,21 @@ static partial class Dex
             else if (low == "--no-self-install") o.NoSelfInstall = true;
             else if (low == "--no-shortcuts") o.NoShortcuts = true;
             else if (low == "--plain") o.Plain = true;
+            else if (low == "--doctor") o.Doctor = true;
+            else if (low == "--start") o.OpenMode = "antigravity";
+            else if (low == "--open")
+            {
+                if (i + 1 >= args.Length) { error = "--open can thieu app: antigravity|opencode|both"; return null; }
+                string m = NormalizeOpenMode(args[++i]);
+                if (m == null) { error = "--open chi nhan: antigravity|opencode|both"; return null; }
+                o.OpenMode = m;
+            }
+            else if (low.StartsWith("--open="))
+            {
+                string m = NormalizeOpenMode(a.Substring("--open=".Length));
+                if (m == null) { error = "--open chi nhan: antigravity|opencode|both"; return null; }
+                o.OpenMode = m;
+            }
             else if (low == "--install-dir")
             {
                 if (i + 1 >= args.Length) { error = "--install-dir can thieu duong dan"; return null; }

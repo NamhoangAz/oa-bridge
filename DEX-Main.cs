@@ -23,6 +23,7 @@ static partial class Dex
         c.Uninstall = o.Uninstall; c.Purge = o.Purge; c.Yes = o.Yes;
         c.NoStop = o.NoStop; c.NoMenu = o.NoMenu; c.NoSelfInstall = o.NoSelfInstall;
         c.NoShortcuts = o.NoShortcuts; c.Plain = o.Plain; c.InstallDir = o.InstallDir;
+        c.OpenMode = o.OpenMode; c.Doctor = o.Doctor;
         return c;
     }
 
@@ -137,6 +138,12 @@ static partial class Dex
                     case '8':
                         quick = true;
                         break;
+                    case '9':
+                        OpenApp("antigravity", o);
+                        OpenApp("opencode", o);
+                        WaitStackHealthy("both");
+                        verbose = true;
+                        break;
                     default:
                         bad = true;
                         break;
@@ -150,7 +157,7 @@ static partial class Dex
             }
             if (bad)
             {
-                LineWarn("  Lựa chọn không hợp lệ — chỉ dùng các số 0-8 (vd: 14 = cài xong mở Antigravity).");
+                LineWarn("  Lựa chọn không hợp lệ — chỉ dùng các số 0-9 (vd: 14 = cài xong mở Antigravity).");
                 verbose = true;
             }
             if (verbose) WaitEnter(null);
@@ -165,6 +172,7 @@ static partial class Dex
         LineBlank();
         SegAccent("    14", true); LineMuted("   cài đặt toàn bộ, xong mở Antigravity");
         SegAccent("    15", true); LineMuted("   cài đặt toàn bộ, xong mở OpenCode");
+        SegAccent("    9", true);  LineMuted("    mở cả Antigravity + OpenCode, chờ stack đủ cổng");
         SegAccent("    2", true);  LineMuted("    kiểm chứng stack");
         SegAccent("    3", true);  LineMuted("    dọn tiến trình stack đang chạy");
         SegAccent("    6", true);  LineMuted("    gỡ cài đặt (hỏi xác nhận; có thể xoá luôn DEX Terminal)");
@@ -183,6 +191,8 @@ static partial class Dex
         Console.WriteLine("  DEX-Terminal.exe                 cài nếu còn thiếu, rồi mở menu số (mặc định)");
         Console.WriteLine("  DEX-Terminal.exe --auto          luôn chạy pipeline 6 bước rồi mở menu");
         Console.WriteLine("  DEX-Terminal.exe --menu          chỉ mở menu số");
+        Console.WriteLine("  DEX-Terminal.exe --start         auto: mở Antigravity, oa-session bật đủ stack");
+        Console.WriteLine("  DEX-Terminal.exe --open both     auto: mở cả Antigravity + OpenCode, chờ đủ cổng stack");
         Console.WriteLine();
         Console.WriteLine("PIPELINE 6 BƯỚC");
         Console.WriteLine("  1. Dừng tiến trình stack cũ (oa-session, Antigravity, OpenCode, opencode-cli, unlimitedcode,");
@@ -196,11 +206,15 @@ static partial class Dex
         Console.WriteLine("MENU SỐ (gõ số, nối chuỗi để chạy liền: 14 = cài xong mở Antigravity)");
         Console.WriteLine("  [1] Cài đặt toàn bộ   [2] Kiểm chứng   [3] Dọn tiến trình");
         Console.WriteLine("  [4] Mở Antigravity    [5] Mở OpenCode  [6] Gỡ cài đặt");
-        Console.WriteLine("  [7] Xem log           [8] Làm mới      [0] Thoát");
+        Console.WriteLine("  [7] Xem log           [8] Làm mới      [9] Mở cả hai app   [0] Thoát");
         Console.WriteLine();
         Console.WriteLine("TÙY CHỌN");
         Console.WriteLine("  --auto, --install         luôn chạy pipeline 6 bước");
         Console.WriteLine("  --menu                    chỉ mở menu số");
+        Console.WriteLine("  --open <app>              antigravity | opencode | both — mở app, chờ stack đủ cổng");
+        Console.WriteLine("                            (24180 gateway · 24210 bridge · 42987 unlimitedcode)");
+        Console.WriteLine("  --start                   alias của --open antigravity");
+        Console.WriteLine("  --doctor                  chẩn đoán stack (node 24, cổng, service, bridge, log) rồi thoát");
         Console.WriteLine("  --verify                  chạy verify.ps1 rồi thoát (0 = đạt)");
         Console.WriteLine("  --cleanup, --kill         chỉ dừng các tiến trình stack");
         Console.WriteLine("  --uninstall               gỡ stack (giữ DEX Terminal)");
@@ -344,6 +358,20 @@ static partial class Dex
             bool ok = RunUninstall(o);
             if (!o.Purge) CloseLog();
             return ok ? 0 : 1;
+        }
+
+        if (o.Doctor)
+        {
+            bool dok = RunDoctorOnly(o);
+            CloseLog();
+            return dok ? 0 : 1;
+        }
+
+        if (!string.IsNullOrEmpty(o.OpenMode))
+        {
+            bool openOk = RunOpenMode(o);
+            CloseLog();
+            return openOk ? 0 : 1;
         }
 
         if (o.Auto)

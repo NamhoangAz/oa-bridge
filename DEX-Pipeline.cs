@@ -79,6 +79,7 @@ static partial class Dex
         MenuRow("6", "Gỡ cài đặt", "xoá runtime, agent, plugin, shortcut, env");
         MenuRow("7", "Xem log", "log lần chạy gần nhất");
         MenuRow("8", "Làm mới", "vẽ lại trạng thái");
+        MenuRow("9", "Mở cả hai app", "Antigravity + OpenCode · chờ stack đủ cổng");
         MenuRow("0", "Thoát", "thoát DEX Terminal · stack tắt, không chạy nền");
         BoxSep();
         BoxParts(Mu("  Nhập số, nối chuỗi để chạy liền: "), AcB("14"), Mu(" = cài xong mở Antigravity · "), AcB("0"), Mu(" = thoát"));
@@ -453,6 +454,128 @@ static partial class Dex
         else if (killed.Count > 0) LineAccent("  ✔ Đã tắt sạch " + killed.Count + " tiến trình.");
         LineBlank();
         return remain.Count == 0;
+    }
+
+    static void LinePortStatus(int port, string label, bool up)
+    {
+        Seg("  ", FG_R, FG_G, FG_B, false);
+        if (up) Seg("OK  ", ACCENT_R, ACCENT_G, ACCENT_B, true);
+        else Seg("FAIL", DANGER_R, DANGER_G, DANGER_B, true);
+        SegFg("  " + port.ToString().PadRight(6), true);
+        SegMuted(label + (up ? " đang lắng nghe" : " chưa mở"));
+        EndLine();
+    }
+
+    // Waits until every port the opened app needs is listening, then prints a line per port.
+    // Catches a dead bridge (24210) or a missing unlimitedcode rotator (42987) right after launch.
+    static void WaitStackHealthy(string mode)
+    {
+        bool wantsAgy = mode != "opencode";
+        int[] ports = wantsAgy ? new int[] { 24180, 24210, 42987 } : new int[] { 42987, 24210 };
+        string[] labels = wantsAgy
+            ? new string[] { "gateway agy-byom", "bridge ocfree (DeepSeek free)", "unlimitedcode (xoay IP)" }
+            : new string[] { "unlimitedcode (xoay IP)", "bridge ocfree (DeepSeek free)" };
+        LineBlank();
+        SegFg("  Chờ stack sẵn sàng (tối đa 45s)...", true);
+        EndLine();
+        int waited = 0;
+        while (waited < 45000)
+        {
+            bool all = true;
+            for (int i = 0; i < ports.Length; i++)
+            {
+                if (!PortOpen(ports[i])) { all = false; break; }
+            }
+            if (all) break;
+            Thread.Sleep(400);
+            waited += 400;
+        }
+        bool ok = true;
+        for (int i = 0; i < ports.Length; i++)
+        {
+            bool up = PortOpen(ports[i]);
+            LinePortStatus(ports[i], labels[i], up);
+            if (!up) ok = false;
+        }
+        if (ok)
+        {
+            LineAccent("  ✔ Stack đã sẵn sàng — app dùng được model free ngay.");
+            LineMuted("  Health guard sẽ tự bật lại bridge/unlimitedcode nếu chúng chết khi app còn mở.");
+        }
+        else
+        {
+            LineWarn("  Stack chưa đủ cổng — app vẫn mở. Xem %USERPROFILE%\\oa-bridge\\session.log");
+            LineWarn("  hoặc chạy: DEX-Terminal.exe --doctor");
+        }
+        LineBlank();
+    }
+
+    static bool RunOpenMode(Options o)
+    {
+        string mode = o.OpenMode;
+        Banner();
+        SegFg("  DEX auto: mở ", true);
+        SegAccent(mode == "both" ? "Antigravity + OpenCode" : (mode == "opencode" ? "OpenCode" : "Antigravity"), true);
+        SegMuted(" + bật đủ stack (gateway 24180 · bridge 24210 · unlimitedcode 42987)");
+        EndLine();
+        LineBlank();
+
+        InstalledChecks c = CheckInstalled(o);
+        if (!c.All)
+        {
+            LineMuted("  Còn thiếu thành phần — chạy pipeline cài đặt trước...");
+            LineBlank();
+            bool pok = RunPipeline(o);
+            if (!pok)
+            {
+                LineDanger("  Pipeline chưa xong — không mở app.");
+                LineBlank();
+                return false;
+            }
+            LineBlank();
+        }
+
+        bool ok = true;
+        if (mode != "opencode") ok = OpenApp("antigravity", o) && ok;
+        if (mode != "antigravity") ok = OpenApp("opencode", o) && ok;
+        if (ok) WaitStackHealthy(mode);
+        return ok;
+    }
+
+    static bool RunDoctorOnly(Options o)
+    {
+        Banner();
+        LineFg("  Chẩn đoán stack (oa-session doctor)");
+        LineBlank();
+        string dir = ResolveInstallDir(o);
+        if (string.IsNullOrEmpty(dir) || !File.Exists(Path.Combine(dir, "oa-session.exe")))
+        {
+            LineDanger("  Chưa có runtime oa-session.exe — chạy [1] Cài đặt toàn bộ trước.");
+            LineBlank();
+            return false;
+        }
+        try
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(dir, "oa-session.exe"), "doctor");
+            psi.UseShellExecute = false;
+            psi.WorkingDirectory = dir;
+            using (Process p = Process.Start(psi))
+            {
+                if (p == null) return false;
+                p.WaitForExit();
+                LineBlank();
+                if (p.ExitCode == 0) LineAccent("  ✔ Có Node >= 24 — bridge có thể chạy.");
+                else LineDanger("  ✖ Không tìm thấy Node >= 24 — chạy [1] Cài đặt toàn bộ để cài Node 24.");
+                LineBlank();
+                return p.ExitCode == 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            LineDanger("  Không chạy được doctor: " + ex.Message);
+            LineBlank();
+            return false;
+        }
     }
 
     static bool OpenApp(string mode, Options o)

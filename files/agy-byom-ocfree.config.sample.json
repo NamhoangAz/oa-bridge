@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 24180,
+    "readTimeoutSec": 60,
+    "writeTimeoutSec": 600,
+    "upstreamTimeoutSec": 300,
+    "logPrompts": false
+  },
+  "providers": [
+    {
+      "id": "ocfree",
+      "name": "OpenCode Free (DeepSeek V4.1 1214)",
+      "enabled": true,
+      "api": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:24210/v1",
+      "auth": "none",
+      "apiKey": "",
+      "source": "local",
+      "models": [
+        {
+          "id": "deepseek-v4.1-flash-free",
+          "alias": "deepseek-v4.1-flash-free",
+          "name": "deepseek-v4.1-flash-free",
+          "enabled": true,
+          "inputs": [
+            "text",
+            "image",
+            "video"
+          ],
+          "reasoning": true,
+          "thinking": {
+            "mode": "anthropic-adaptive",
+            "efforts": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultLevel": "high"
+          },
+          "contextWindow": 128000,
+          "maxTokens": 32000,
+          "defaultMaxOut": 16384,
+          "supportsTools": true,
+          "preserveReasoning": true
+        }
+      ]
+    }
+  ],
+  "routing": {
+    "defaultModel": "",
+    "tierMap": {
+      "flash": "",
+      "flash_lite": "",
+      "pro": ""
+    },
+    "subagentRoutingEnabled": true,
+    "backgroundGuard": true,
+    "backgroundModel": "",
+    "backgroundEffort": "minimal",
+    "multimodalAutoRoute": true,
+    "multimodalModel": "",
+    "fallbackEnabled": false,
+    "fallbackOrder": [],
+    "promptCacheControl": true
+  },
+  "guardrails": {
+    "maxRequestsPerMinute": 120,
+    "maxConcurrent": 12,
+    "breakerFailureLimit": 5,
+    "breakerCooldownSec": 30,
+    "maxRetries": 1
+  },
+  "antigravity": {
+    "settingsPath": "",
+    "exposeTierAliases": false,
+    "modelPrefix": "",
+    "unlockOrchestrator": false
+  },
+  "update": {
+    "mode": "notify",
+    "checkIntervalHours": 6
+  }
+}

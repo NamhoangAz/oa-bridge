@@ -1,0 +1,22 @@
+{
+  "host": "127.0.0.1",
+  "port": 24210,
+  "providerID": "opencode",
+  "modelID": "deepseek-v4.1-flash-free",
+  "alias": "deepseek-v4.1-flash-free",
+  "agent": "llm-bridge",
+  "pollMs": 300,
+  "maxWaitMs": 900000,
+  "deleteSessions": true,
+  "skillRead": {
+    "enabled": false,
+    "tool": "read_file",
+    "path": ""
+  },
+  "fallback": {
+    "enabled": false,
+    "baseUrl": "",
+    "apiKey": "",
+    "model": ""
+  }
+}

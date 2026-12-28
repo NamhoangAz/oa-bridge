@@ -195,6 +195,21 @@ try {
     }
   } else { Write-Info2 'no scheduled task OA-Bridge-Stack' }
 } catch { Write-Warn3 ('scheduled task check failed: ' + $_.Exception.Message) }
+# hidden watcher registered by install.ps1 (HKCU Run OaSessionWatch -> oa-session.exe watch)
+try {
+  $rk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+  $wv = ''
+  try { $wv = [string](Get-ItemProperty -LiteralPath $rk -Name 'OaSessionWatch' -ErrorAction Stop).OaSessionWatch } catch { }
+  if ($wv) {
+    if ($wv -match '(?i)oa-session\.exe"?\s+watch') {
+      if ($DryRun) { Write-Dry ("would remove HKCU Run OaSessionWatch = " + $wv) }
+      else {
+        Remove-ItemProperty -LiteralPath $rk -Name 'OaSessionWatch' -Force -ErrorAction SilentlyContinue
+        Write-Ok2 ("removed HKCU Run OaSessionWatch (" + $wv + ")")
+      }
+    } else { Write-Info2 ("kept HKCU Run OaSessionWatch (not ours): " + $wv) }
+  } else { Write-Info2 'no HKCU Run OaSessionWatch' }
+} catch { Write-Warn3 ('HKCU Run OaSessionWatch check failed: ' + $_.Exception.Message) }
 
 # 5. HKCU env vars written by install.ps1 (only when still holding our values)
 Write-Step2 'Cleaning HKCU environment variables'
@@ -208,6 +223,7 @@ $expected = @{
 $caBundle = Join-Path $roamingAppData 'agy-byom\certs\ca-bundle.pem'
 $expected['AGY_CA_CERT'] = $caBundle
 $expected['SSL_CERT_FILE'] = $caBundle
+$expected['AGY_BYOM_USER_SSL_CERT_FILE'] = $caBundle
 foreach ($name in @($expected.Keys | Sort-Object)) {
   $cur = [Environment]::GetEnvironmentVariable($name, 'User')
   if ($null -eq $cur -or $cur -eq '') { Write-Info2 ("not set: " + $name); continue }

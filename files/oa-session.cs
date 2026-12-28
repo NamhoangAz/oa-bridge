@@ -1,18 +1,19 @@
 // language: C#, file: oa-session.cs, target: Windows 10/11 (.NET Framework 4.x)
-// *Lifecycle host for the local Antigravity/OpenCode stack. Runs only while its app is open:
-//  starts magpie (Gemini Web gateway 3425, optional), agy-byom gateway 24180, OpenCode service +
-//  UnlimitedCode IP rotator, bridge 24210 BEFORE Antigravity opens (with the agy-byom env vars),
-//  and when Antigravity OR OpenCode exits it shuts the stack down: pieces that belong to the
-//  closed app only, so closing one app never cuts the other one's session. No logon entry, no
-//  periodic task.*
+// *Lifecycle host for the local Antigravity/OpenCode stack. Modes: antigravity|opencode (start
+//  magpie 3425, agy-byom gateway 24180, OpenCode service + UnlimitedCode rotator 42987, bridge
+//  24210, repair ca-bundle.pem, sync HKCU env; tear EVERYTHING down only when BOTH apps are
+//  closed), watch (one hidden instance from HKCU Run OaSessionWatch: spawn the host the moment
+//  either app appears, whatever launched it), repair (shortcuts), doctor (report). No task.*
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Management;
+using Microsoft.Win32;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -156,6 +157,7 @@ static class OaSession
     static readonly string GatewayExe = Path.Combine(LocalAppData, @"agy-byom\bin\agy-byom.exe");
     static readonly string UnlimitedExe = Path.Combine(LocalAppData, @"UnlimitedCode\unlimitedcode.exe");
     static readonly string CaCert = Path.Combine(RoamingAppData, @"agy-byom\certs\ca-bundle.pem");
+    static readonly string CaLocalCrt = Path.Combine(RoamingAppData, @"agy-byom\certs\ca.crt");
     static readonly string ThemeDir = Path.Combine(UserProfileDir, "antigravity-custom-theme-mod");
     static readonly string ThemeDaemonJs = Path.Combine(ThemeDir, @"daemon\theme_daemon.js");
     static readonly string MagpieExe = Path.Combine(LocalAppData, @"Programs\magpie\magpie.exe");
@@ -167,6 +169,7 @@ static class OaSession
             string mode = args.Length > 0 ? args[0].ToLowerInvariant() : "antigravity";
             if (mode == "antigravity") return RunAntigravity();
             if (mode == "opencode") return RunOpenCode();
+            if (mode == "watch") return RunWatch();
             if (mode == "cleanup") { StopEverything("manual"); return 0; }
             if (mode == "repair") { EnsureShortcuts(true); return 0; }
             if (mode == "doctor") return RunDoctor();
@@ -198,6 +201,214 @@ static class OaSession
     static bool AnyAntigravity()
     {
         return AnyProcess("Antigravity") || AnyProcess("Antigravity IDE");
+    }
+
+    static bool AppRunning(string mode)
+    {
+        return mode == "antigravity" ? AnyAntigravity() : AnyOpenCode();
+    }
+
+    // True while a lifecycle host holds Local\OaSession-<key>. Probe without owning it:
+    // acquire for 0 ms and release, or get AbandonedMutexException (host died without
+    // releasing) which also means no live host.
+    static bool HostActive(string key)
+    {
+        Mutex m = null;
+        try
+        {
+            m = Mutex.OpenExisting("Local\\OaSession-" + key);
+            bool got = false;
+            try { got = m.WaitOne(0); }
+            catch (AbandonedMutexException) { got = true; }
+            if (got)
+            {
+                try { m.ReleaseMutex(); } catch { }
+                return false;
+            }
+            return true;
+        }
+        catch { return false; }
+        finally { if (m != null) { try { m.Dispose(); } catch { } } }
+    }
+
+    // Hidden watcher started at logon from HKCU Run "OaSessionWatch". Keeps no stack of its
+    // own; the moment Antigravity or OpenCode appears - launched from its own .lnk, the exe,
+    // Explorer, anywhere - it spawns the matching lifecycle host (which takes the host mutex),
+    // so 24180/42987/24210 are already up before the first request. Single instance.
+    static int RunWatch()
+    {
+        bool createdNew;
+        using (Mutex m = new Mutex(true, "Local\\OaSession-Watch", out createdNew))
+        {
+            if (!createdNew) { Log("watch: already running; exits"); return 0; }
+            string self = Path.Combine(Root, "oa-session.exe");
+            Log("watch: started self=" + self);
+            while (true)
+            {
+                try
+                {
+                    if (AnyAntigravity() && !HostActive("Antigravity"))
+                    {
+                        Log("watch: Antigravity detected, spawning host");
+                        StartHidden(self, "antigravity", Root);
+                        Thread.Sleep(1500);
+                        continue;
+                    }
+                    if (AnyOpenCode() && !HostActive("OpenCode"))
+                    {
+                        Log("watch: OpenCode detected, spawning host");
+                        StartHidden(self, "opencode", Root);
+                        Thread.Sleep(1500);
+                        continue;
+                    }
+                }
+                catch (Exception ex) { Log("watch error: " + ex.Message); }
+                Thread.Sleep(900);
+            }
+        }
+    }
+
+    // ---------- CA bundle + HKCU env (agy-byom serve normally writes both) ----------
+
+    static string PemBlock(byte[] der)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("-----BEGIN CERTIFICATE-----\n");
+        string b64 = Convert.ToBase64String(der);
+        for (int i = 0; i < b64.Length; i += 64)
+            sb.Append(b64.Substring(i, Math.Min(64, b64.Length - i))).Append("\n");
+        sb.Append("-----END CERTIFICATE-----\n");
+        return sb.ToString();
+    }
+
+    // agy-byom builds ca-bundle.pem = Windows ROOT store PEM + its local CA PEM on serve.
+    // Some machines never got that file ("[warn] CA bundle not created yet"), so wait for
+    // agy-byom first, then build the same bundle here (ROOT store + agy-byom\certs\ca.crt).
+    // agy-byom overwrites it later with identical content (writeFileIfChanged).
+    static bool EnsureCaCert(int waitMs)
+    {
+        for (int waited = 0; waited <= waitMs; waited += 300)
+        {
+            try { if (File.Exists(CaCert) && new FileInfo(CaCert).Length > 0) return true; }
+            catch { }
+            if (waited + 300 > waitMs) break;
+            Thread.Sleep(300);
+        }
+        try
+        {
+            StringBuilder sb = new StringBuilder();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (StoreLocation loc in new StoreLocation[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+            {
+                X509Store store = new X509Store(StoreName.Root, loc);
+                try
+                {
+                    store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+                    foreach (X509Certificate2 c in store.Certificates)
+                    {
+                        try
+                        {
+                            if (c.NotAfter.ToUniversalTime() <= DateTime.UtcNow) continue;
+                            if (!seen.Add(c.Thumbprint)) continue;
+                            sb.Append(PemBlock(c.RawData));
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+                finally { try { store.Close(); } catch { } }
+            }
+            try
+            {
+                if (File.Exists(CaLocalCrt))
+                {
+                    string local = File.ReadAllText(CaLocalCrt).Trim();
+                    if (local.Length > 0) sb.Append(local).Append("\n");
+                }
+            }
+            catch { }
+            if (sb.Length == 0) { Log("ca-bundle fallback: no certs in Windows ROOT store"); return false; }
+            Directory.CreateDirectory(Path.GetDirectoryName(CaCert));
+            string tmp = CaCert + ".tmp";
+            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+            if (File.Exists(CaCert)) File.Delete(CaCert);
+            File.Move(tmp, CaCert);
+            Log("ca-bundle created by fallback (" + sb.Length + " chars) -> " + CaCert);
+            return true;
+        }
+        catch (Exception ex) { Log("ca-bundle fallback failed: " + ex.Message); return false; }
+    }
+
+    static string GetUserEnv(string name)
+    {
+        try { return Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User) ?? ""; }
+        catch { return ""; }
+    }
+
+    static string GetMachineEnv(string name)
+    {
+        try { return Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Machine) ?? ""; }
+        catch { return ""; }
+    }
+
+    static void SetUserEnvIfChanged(string name, string value)
+    {
+        string cur = GetUserEnv(name);
+        if (string.Equals(cur, value, StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            Environment.SetEnvironmentVariable(name, value, EnvironmentVariableTarget.User);
+            Log("env " + name + ": '" + cur + "' -> '" + value + "'");
+        }
+        catch (Exception ex) { Log("env " + name + " set failed: " + ex.Message); }
+    }
+
+    // Mirrors agy-byom planWinEnvInstallWithBundle: fills the URL vars only when empty or
+    // still ours, the dummy key only when no real key exists, SSL_CERT_FILE only when the
+    // user has not pointed it somewhere else. AGY_CA_CERT set when empty.
+    static bool EnsureUserEnv()
+    {
+        string baseUrl = "http://127.0.0.1:24180";
+        string owned = GetUserEnv("AGY_BYOM_USER_ENV");
+        string[] urlVars = new string[] { "CLOUD_CODE_URL", "GOOGLE_GEMINI_BASE_URL", "AICODE_ENDPOINT_URL" };
+        bool ours = false;
+        foreach (string n in urlVars)
+        {
+            string cur = GetUserEnv(n);
+            if (string.Equals(cur, baseUrl, StringComparison.OrdinalIgnoreCase)) { ours = true; continue; }
+            if ((cur == "" && GetMachineEnv(n) == "") || (cur != "" && cur == owned))
+            {
+                SetUserEnvIfChanged(n, baseUrl);
+                ours = true;
+            }
+            else Log("env " + n + " kept (user-set): " + cur);
+        }
+        bool hasKey = GetUserEnv("GEMINI_API_KEY") != "" || GetMachineEnv("GEMINI_API_KEY") != "" ||
+                      GetUserEnv("GOOGLE_API_KEY") != "" || GetMachineEnv("GOOGLE_API_KEY") != "";
+        if (!hasKey) SetUserEnvIfChanged("GEMINI_API_KEY", "agy-byom-local");
+        if (ours && !string.Equals(owned, baseUrl, StringComparison.OrdinalIgnoreCase))
+            SetUserEnvIfChanged("AGY_BYOM_USER_ENV", baseUrl);
+        bool haveBundle = false;
+        try { haveBundle = File.Exists(CaCert) && new FileInfo(CaCert).Length > 0; } catch { }
+        if (haveBundle)
+        {
+            string curSsl = GetUserEnv("SSL_CERT_FILE");
+            string ownedSsl = GetUserEnv("AGY_BYOM_USER_SSL_CERT_FILE");
+            if (string.Equals(curSsl, CaCert, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.Equals(ownedSsl, CaCert, StringComparison.OrdinalIgnoreCase))
+                    SetUserEnvIfChanged("AGY_BYOM_USER_SSL_CERT_FILE", CaCert);
+            }
+            else if ((curSsl == "" && GetMachineEnv("SSL_CERT_FILE") == "") ||
+                     (curSsl != "" && ownedSsl != "" && string.Equals(curSsl, ownedSsl, StringComparison.OrdinalIgnoreCase)))
+            {
+                SetUserEnvIfChanged("SSL_CERT_FILE", CaCert);
+                SetUserEnvIfChanged("AGY_BYOM_USER_SSL_CERT_FILE", CaCert);
+            }
+            else Log("env SSL_CERT_FILE kept (user-set): " + curSsl);
+            if (GetUserEnv("AGY_CA_CERT") == "") SetUserEnvIfChanged("AGY_CA_CERT", CaCert);
+        }
+        return haveBundle;
     }
 
     // One lifecycle host per app. A second click on the shortcut sees the named mutex is held
@@ -478,14 +689,14 @@ static class OaSession
     // While the app is open, keep its shortcuts pointed at oa-session.exe. Antigravity recreates
     // its Start Menu .lnk (direct Antigravity.exe) a few minutes after launch, which is exactly
     // how the next launch skipped the gateway and hit 24180 connection refused.
-    static void StartShortcutGuard(string procName)
+    static void StartShortcutGuard(string mode)
     {
         Thread t = new Thread(delegate()
         {
             while (true)
             {
                 Thread.Sleep(2500);
-                if (!AnyProcess(procName)) break;
+                if (!AppRunning(mode)) break;
                 EnsureShortcuts(false);
             }
         });
@@ -817,6 +1028,11 @@ static class OaSession
     {
         EnsureMagpie();
         EnsureGateway();
+        // agy-byom serve writes ca-bundle.pem + HKCU env; if the bundle is missing (the
+        // "[warn] CA bundle not created yet" case) wait for it, then build it ourselves and
+        // fill the env so an Antigravity opened outside oa-session gets the same values.
+        EnsureCaCert(15000);
+        EnsureUserEnv();
         EnsureOpencodeService();
         EnsureRotation();
         EnsureBridge();
@@ -843,21 +1059,23 @@ static class OaSession
     // Health guard: while the app stays open, bring back any piece that died (bridge 24210,
     // rotator 42987, gateway 24180, magpie 3425) instead of letting the next request fail with
     // "connectex: No connection could be made ... 127.0.0.1:24210".
-    static void StartHealthGuard(string mode, string procName)
+    static void StartHealthGuard(string mode)
     {
         Thread t = new Thread(delegate()
         {
             int ticks = 0;
-            while (AnyProcess(procName))
+            while (AppRunning(mode))
             {
                 Thread.Sleep(4000);
                 ticks++;
-                if (!AnyProcess(procName)) break;
+                if (!AppRunning(mode)) break;
                 try
                 {
                     if (mode == "antigravity")
                     {
                         if (!TcpOpen(24180)) { Log("health guard: gateway 24180 down, restarting"); EnsureGateway(); }
+                        EnsureCaCert(1500);
+                        EnsureUserEnv();
                         if (!TcpOpen(42987)) { Log("health guard: unlimitedcode 42987 down, restarting"); EnsureRotation(); }
                         if (!TcpOpen(24210)) { Log("health guard: bridge 24210 down, restarting"); EnsureBridge(); }
                     }
@@ -874,6 +1092,12 @@ static class OaSession
         });
         t.IsBackground = true;
         t.Start();
+    }
+
+    static string ShowEnv(string name)
+    {
+        string v = GetUserEnv(name);
+        return v.Length == 0 ? "(empty)" : v;
     }
 
     static int RunDoctor()
@@ -907,6 +1131,28 @@ static class OaSession
             " 42987=" + (TcpOpen(42987) ? "open" : "closed") +
             " 42988=" + (TcpOpen(42988) ? "open" : "closed") +
             " 3425=" + (TcpOpen(3425) ? "open" : "closed"));
+        string caInfo = "(missing)";
+        try { if (File.Exists(CaCert)) caInfo = "[ok " + new FileInfo(CaCert).Length + " bytes]"; } catch { }
+        Console.WriteLine("  ca-bundle.pem   : " + CaCert + "  " + caInfo);
+        Console.WriteLine("  ca.crt          : " + CaLocalCrt + (File.Exists(CaLocalCrt) ? "  [ok]" : "  [missing]"));
+        Console.WriteLine("  HKCU URLs       : CLOUD_CODE_URL=" + ShowEnv("CLOUD_CODE_URL") +
+            " GOOGLE_GEMINI_BASE_URL=" + ShowEnv("GOOGLE_GEMINI_BASE_URL") +
+            " AICODE_ENDPOINT_URL=" + ShowEnv("AICODE_ENDPOINT_URL") +
+            " AGY_BYOM_USER_ENV=" + ShowEnv("AGY_BYOM_USER_ENV"));
+        Console.WriteLine("  HKCU key/cert   : GEMINI_API_KEY=" + ShowEnv("GEMINI_API_KEY") +
+            " AGY_CA_CERT=" + ShowEnv("AGY_CA_CERT") +
+            " SSL_CERT_FILE=" + ShowEnv("SSL_CERT_FILE"));
+        string watchVal = "";
+        try { watchVal = Convert.ToString(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "OaSessionWatch", null)) ?? ""; }
+        catch { }
+        int watchCount = 0;
+        foreach (ProcInfo wp in AllProcesses())
+        {
+            if (string.Equals(wp.Name, "oa-session.exe", StringComparison.OrdinalIgnoreCase) &&
+                Regex.IsMatch(wp.Cmd, @"\swatch(\s|$)", RegexOptions.IgnoreCase)) watchCount++;
+        }
+        Console.WriteLine("  watcher Run     : OaSessionWatch=" + (watchVal.Length > 0 ? watchVal : "(missing)"));
+        Console.WriteLine("  watcher process : " + (watchCount > 0 ? watchCount + " running [ok]" : "(none)"));
         string berr = TailText(Path.Combine(Root, "bridge.err.log"), 400);
         Console.WriteLine("  bridge.err.log  : " + (berr.Length == 0 ? "(empty)" : berr));
         string slog = TailText(LogPath, 500);
@@ -961,12 +1207,36 @@ static class OaSession
         catch (Exception ex) { Log("taskkill " + pid + " failed: " + ex.Message); }
     }
 
+    // OA_KILL_EXCLUDE / DEX_KILL_EXCLUDE: comma-separated process base names that teardown
+    // must never touch (used by tests so a live host session survives, e.g. "oa-session,OpenCode").
+    static bool IsKillExcluded(string baseName)
+    {
+        foreach (string varName in new string[] { "OA_KILL_EXCLUDE", "DEX_KILL_EXCLUDE" })
+        {
+            string v = Environment.GetEnvironmentVariable(varName) ?? "";
+            foreach (string raw in v.Split(','))
+            {
+                string n = raw.Trim();
+                if (n.Length == 0) continue;
+                if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4);
+                if (string.Equals(n, baseName, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        return false;
+    }
+
     static void KillMatching(string label, string procName, string[] cmdNeedles)
     {
         foreach (ProcInfo p in AllProcesses())
         {
             if (p.Pid == Process.GetCurrentProcess().Id) continue;
             if (!string.Equals(p.Name, procName, StringComparison.OrdinalIgnoreCase)) continue;
+            string baseName = Path.GetFileNameWithoutExtension(p.Name);
+            if (IsKillExcluded(baseName))
+            {
+                Log("skip (exclude) " + label + ": " + p.Name + " pid=" + p.Pid);
+                continue;
+            }
             bool hit = false;
             if (cmdNeedles == null || cmdNeedles.Length == 0) hit = true;
             else
@@ -1007,53 +1277,41 @@ static class OaSession
         return AnyProcess(OcProc) || AnyProcess("OpenCode") || AnyProcess("opencode-desktop");
     }
 
-    // Two-app cleanup: called when Antigravity OR OpenCode closes. Only the pieces owned by the
-    // closed app die; the other app keeps its stack.
-    //   - Antigravity closed  -> gateway 24180, magpie 3425/magpie-bun, bridge 24210, theme daemon,
-    //                            agy-sidecar go; OpenCode's service/MCP/UnlimitedCode stay.
-    //   - OpenCode closed     -> opencode service, MCP nodes/python, UnlimitedCode go ONLY when
-    //                            Antigravity is gone too (Antigravity reaches the free model
-    //                            through service + UnlimitedCode via the bridge).
-    //   - Both gone           -> everything above, plus stack-owned cmd/pwsh/bun.
-    // A leftover OpenCode Desktop harness is never killed while that app is open.
+    // Teardown: the stack is shared by both apps (Antigravity reaches the free model through
+    // the OpenCode service + UnlimitedCode via the bridge), so a host exiting only cleans up
+    // when NEITHER app is open. Closing one app while the other is open keeps everything alive.
     static void StopEverything(string reason)
     {
         bool antigravityOpen = AnyAntigravity();
         bool openCodeOpen = AnyOpenCode();
-
-        if (!antigravityOpen)
+        if (antigravityOpen || openCodeOpen)
         {
-            StopGatewayAndBridge();
-            KillMatching("magpie", "magpie.exe", null);
-            KillMatching("magpie-plugin-host", "magpie-bun.exe", null);
-            KillMatching("magpie-bun", "bun.exe", new string[] { ".cache\\magpie", ".cache/magpie" });
-            KillMatching("theme-daemon", "node.exe", new string[] { "theme_daemon.js", "antigravity-custom-theme-mod" });
-            KillMatching("agy-sidecar-cmd", "cmd.exe", new string[] { "agy-node.cmd", "agy-byom" });
+            Log("cleanup skipped (" + reason + "): OpenCode=" + openCodeOpen + " Antigravity=" + antigravityOpen + " still open; keeping full stack");
+            return;
         }
-        else Log("Antigravity still open; keeping gateway + bridge + magpie");
 
-        if (!openCodeOpen && !antigravityOpen)
-        {
-            StopOpencodeStack();
-            KillMatching("opencode-cmd", "cmd.exe", new string[] { "opencode" });
-            KillMatching("stack-pwsh", "pwsh.exe", new string[] { "oa-bridge", "desktop-commander", "windows-mcp", "rea.mjs" });
-            KillMatching("stack-powershell", "powershell.exe", new string[] { "oa-bridge", "desktop-commander", "windows-mcp", "rea.mjs" });
-            KillMatching("stack-bun", "bun.exe", new string[] { "oa-bridge", "opencode" });
-        }
-        else Log("OpenCode or Antigravity still open; keeping opencode service + mcp + unlimitedcode (OpenCode=" + openCodeOpen + " Antigravity=" + antigravityOpen + ")");
-
-        if (!antigravityOpen && !openCodeOpen)
-            KillMatching("stack-cmd", "cmd.exe", new string[] { "oa-bridge", "agy-byom" });
+        StopGatewayAndBridge();
+        KillMatching("magpie", "magpie.exe", null);
+        KillMatching("magpie-plugin-host", "magpie-bun.exe", null);
+        KillMatching("magpie-bun", "bun.exe", new string[] { ".cache\\magpie", ".cache/magpie" });
+        KillMatching("theme-daemon", "node.exe", new string[] { "theme_daemon.js", "antigravity-custom-theme-mod" });
+        KillMatching("agy-sidecar-cmd", "cmd.exe", new string[] { "agy-node.cmd", "agy-byom" });
+        StopOpencodeStack();
+        KillMatching("opencode-cmd", "cmd.exe", new string[] { "opencode" });
+        KillMatching("stack-pwsh", "pwsh.exe", new string[] { "oa-bridge", "desktop-commander", "windows-mcp", "rea.mjs" });
+        KillMatching("stack-powershell", "powershell.exe", new string[] { "oa-bridge", "desktop-commander", "windows-mcp", "rea.mjs" });
+        KillMatching("stack-bun", "bun.exe", new string[] { "oa-bridge", "opencode" });
+        KillMatching("stack-cmd", "cmd.exe", new string[] { "oa-bridge", "agy-byom" });
 
         Log("cleanup done (" + reason + ") app OpenCode=" + AnyOpenCode() + " Antigravity=" + AnyAntigravity());
     }
 
-    static bool WaitForAppToAppear(string procName)
+    static bool WaitForAppToAppear(string mode)
     {
         int waited = 0;
         while (waited < 10000)
         {
-            if (AnyProcess(procName)) return true;
+            if (AppRunning(mode)) return true;
             Thread.Sleep(250);
             waited += 250;
         }
@@ -1070,15 +1328,15 @@ static class OaSession
         EnsureShortcuts(false);
         string agyProc = Path.GetFileNameWithoutExtension(AgyExe);
 
-        if (AnyProcess(agyProc))
+        if (AnyAntigravity())
         {
-            // Opened through another path before this watcher existed: adopt it, bring the
-            // stack up right now (fixes 24180 refused), keep shortcuts fixed while it runs.
+            // Opened through another path (exe, Start Menu, watcher-spawned): adopt it, bring
+            // the stack up right now (fixes 24180 refused), keep shortcuts fixed while it runs.
             Log("Antigravity already running; adopting existing process");
             EnsureStackReady();
-            StartShortcutGuard(agyProc);
-            StartHealthGuard("antigravity", agyProc);
-            while (AnyProcess(agyProc)) Thread.Sleep(500);
+            StartShortcutGuard("antigravity");
+            StartHealthGuard("antigravity");
+            while (AppRunning("antigravity")) Thread.Sleep(500);
             Log("Antigravity exited");
             Thread.Sleep(1200);
             StopEverything("Antigravity closed");
@@ -1122,15 +1380,15 @@ static class OaSession
             return 1;
         }
 
-        if (!WaitForAppToAppear(agyProc))
+        if (!WaitForAppToAppear("antigravity"))
         {
             Log("Antigravity process did not appear");
             StopEverything("Antigravity did not appear");
             return 1;
         }
-        StartShortcutGuard(agyProc);
-        StartHealthGuard("antigravity", agyProc);
-        while (AnyProcess(agyProc)) Thread.Sleep(500);
+        StartShortcutGuard("antigravity");
+        StartHealthGuard("antigravity");
+        while (AppRunning("antigravity")) Thread.Sleep(500);
         Log("Antigravity exited");
         Thread.Sleep(1200);
         StopEverything("Antigravity closed");
@@ -1145,18 +1403,20 @@ static class OaSession
             return 0;
         }
         EnsureShortcuts(false);
-        if (AnyProcess(OcProc))
+        if (AnyOpenCode())
         {
             Log("OpenCode already running; adopting existing process (" + OcProc + ")");
             EnsureOpenCodeStack();
-            StartShortcutGuard(OcProc);
-            StartHealthGuard("opencode", OcProc);
-            while (AnyProcess(OcProc)) Thread.Sleep(500);
+            StartShortcutGuard("opencode");
+            StartHealthGuard("opencode");
+            while (AppRunning("opencode")) Thread.Sleep(500);
             Log("OpenCode exited");
             Thread.Sleep(1500);
             StopEverything("OpenCode closed");
             return 0;
         }
+        EnsureCaCert(0);
+        EnsureUserEnv();
         if (!File.Exists(OcExe))
         {
             Log("OpenCode.exe not found: " + OcExe);
@@ -1176,15 +1436,15 @@ static class OaSession
             return 1;
         }
 
-        if (!WaitForAppToAppear(OcProc))
+        if (!WaitForAppToAppear("opencode"))
         {
             Log("OpenCode process did not appear: " + OcProc);
             return 1;
         }
         EnsureOpenCodeStack();
-        StartShortcutGuard(OcProc);
-        StartHealthGuard("opencode", OcProc);
-        while (AnyProcess(OcProc)) Thread.Sleep(500);
+        StartShortcutGuard("opencode");
+        StartHealthGuard("opencode");
+        while (AppRunning("opencode")) Thread.Sleep(500);
         Log("OpenCode exited");
         Thread.Sleep(1500);
         StopEverything("OpenCode closed");

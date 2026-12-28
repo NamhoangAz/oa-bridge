@@ -320,7 +320,7 @@ static partial class Dex
             Seg("TERMINAL  v" + Version, FG_R, FG_G, FG_B, true);
             SegMuted("  - dieu khien bang so, cac buoc lien ket");
             EndLine();
-            LineMuted("  stack song khi app mo, tat sach khi app dong, khong khoi dong cung Windows");
+            LineMuted("  stack song khi app mo, tat sach khi dong ca hai app, watcher an chay cung Windows");
             LineBlank();
             return;
         }
@@ -328,8 +328,8 @@ static partial class Dex
         {
             "DEX TERMINAL  v" + Version,
             "điều khiển bằng số · các bước liên kết",
-            "stack sống khi app mở · tắt sạch khi app đóng",
-            "không khởi động cùng Windows",
+            "stack sống khi app mở · tắt sạch khi đóng cả hai app",
+            "watcher ẩn chạy cùng Windows · tự bật stack khi app xuất hiện",
             "",
             ""
         };

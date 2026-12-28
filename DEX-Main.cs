@@ -1,6 +1,6 @@
 // language: C#, file: DEX-Main.cs, target: Windows 10/11 (.NET Framework 4.x, C# 5)
-// *Main = parse args -> {help, version, kill-dry, cleanup, status, verify,
-//  uninstall/purge, auto, menu, default install+menu}. One console exe, payload embedded.*
+// *Main = parse args -> {help, version, status, verify, doctor, open, uninstall/purge,
+//  auto, menu, default install+menu}. One console exe, payload embedded.*
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -18,8 +18,8 @@ static partial class Dex
     static Options CloneOptions(Options o)
     {
         Options c = new Options();
-        c.Help = o.Help; c.ShowVersion = o.ShowVersion; c.Status = o.Status; c.KillDry = o.KillDry;
-        c.Auto = o.Auto; c.Menu = o.Menu; c.Verify = o.Verify; c.Cleanup = o.Cleanup;
+        c.Help = o.Help; c.ShowVersion = o.ShowVersion; c.Status = o.Status;
+        c.Auto = o.Auto; c.Menu = o.Menu; c.Verify = o.Verify;
         c.Uninstall = o.Uninstall; c.Purge = o.Purge; c.Yes = o.Yes;
         c.NoStop = o.NoStop; c.NoMenu = o.NoMenu; c.NoSelfInstall = o.NoSelfInstall;
         c.NoShortcuts = o.NoShortcuts; c.Plain = o.Plain; c.InstallDir = o.InstallDir;
@@ -81,7 +81,7 @@ static partial class Dex
                         verbose = true;
                         break;
                     case '3':
-                        RunCleanupOnly(o);
+                        RunDoctorOnly(o);
                         verbose = true;
                         break;
                     case '4':
@@ -152,7 +152,7 @@ static partial class Dex
             }
             if (quit)
             {
-                LineMuted("  Đã thoát DEX Terminal — stack không chạy nền.");
+                LineMuted("  Đã thoát DEX Terminal — stack chạy theo app (đóng cả hai app là tắt sạch).");
                 return;
             }
             if (bad)
@@ -174,7 +174,7 @@ static partial class Dex
         SegAccent("    15", true); LineMuted("   cài đặt toàn bộ, xong mở OpenCode");
         SegAccent("    9", true);  LineMuted("    mở cả Antigravity + OpenCode, chờ stack đủ cổng");
         SegAccent("    2", true);  LineMuted("    kiểm chứng stack");
-        SegAccent("    3", true);  LineMuted("    dọn tiến trình stack đang chạy");
+        SegAccent("    3", true);  LineMuted("    chẩn đoán stack (oa-session doctor)");
         SegAccent("    6", true);  LineMuted("    gỡ cài đặt (hỏi xác nhận; có thể xoá luôn DEX Terminal)");
         SegAccent("    7", true);  LineMuted("    xem log lần chạy gần nhất");
         SegAccent("    0", true);  LineMuted("    thoát");
@@ -198,13 +198,13 @@ static partial class Dex
         Console.WriteLine("  1. Dừng tiến trình stack cũ (oa-session, Antigravity, OpenCode, opencode-cli, unlimitedcode,");
         Console.WriteLine("     magpie, agy-byom, bridge.mjs, theme daemon)");
         Console.WriteLine("  2. Tải & cài thứ thiếu (Node 24, Antigravity, OpenCode 2.2.7) + cấu hình stack");
-        Console.WriteLine("  3. Chặn khởi động cùng Windows (Startup + scheduled task)");
+        Console.WriteLine("  3. Dọn autostart cũ (Startup + scheduled task; watcher ẩn OaSessionWatch giữ nguyên)");
         Console.WriteLine("  4. Shortcut DEX Terminal (Desktop + Start Menu)");
         Console.WriteLine("  5. Kiểm chứng (verify.ps1: PASS/FAIL/SKIP)");
         Console.WriteLine("  6. Hoàn tất");
         Console.WriteLine();
         Console.WriteLine("MENU SỐ (gõ số, nối chuỗi để chạy liền: 14 = cài xong mở Antigravity)");
-        Console.WriteLine("  [1] Cài đặt toàn bộ   [2] Kiểm chứng   [3] Dọn tiến trình");
+        Console.WriteLine("  [1] Cài đặt toàn bộ   [2] Kiểm chứng   [3] Chẩn đoán");
         Console.WriteLine("  [4] Mở Antigravity    [5] Mở OpenCode  [6] Gỡ cài đặt");
         Console.WriteLine("  [7] Xem log           [8] Làm mới      [9] Mở cả hai app   [0] Thoát");
         Console.WriteLine();
@@ -216,11 +216,9 @@ static partial class Dex
         Console.WriteLine("  --start                   alias của --open antigravity");
         Console.WriteLine("  --doctor                  chẩn đoán stack (node 24, cổng, service, bridge, log) rồi thoát");
         Console.WriteLine("  --verify                  chạy verify.ps1 rồi thoát (0 = đạt)");
-        Console.WriteLine("  --cleanup, --kill         chỉ dừng các tiến trình stack");
         Console.WriteLine("  --uninstall               gỡ stack (giữ DEX Terminal)");
         Console.WriteLine("  --purge                   gỡ stack + xoá luôn DEX Terminal");
         Console.WriteLine("  --status                  in bảng trạng thái rồi thoát");
-        Console.WriteLine("  --kill-dry                liệt kê tiến trình sẽ dừng, không dừng gì");
         Console.WriteLine("  --install-dir <path>      thư mục runtime (luôn kết thúc bằng oa-bridge)");
         Console.WriteLine("  --yes, -y                 không hỏi xác nhận (gỡ cài đặt)");
         Console.WriteLine("  --no-stop                 bỏ qua bước dừng tiến trình cũ");
@@ -244,7 +242,9 @@ static partial class Dex
         Console.WriteLine("  DEX-Terminal.exe --purge --yes");
         Console.WriteLine();
         Console.WriteLine("GHI CHÚ");
-        Console.WriteLine("  - Stack chỉ chạy khi Antigravity/OpenCode mở; đóng app là tắt sạch. Không khởi động cùng Windows.");
+        Console.WriteLine("  - Stack bật khi Antigravity hoặc OpenCode mở. Watcher ẩn (HKCU Run OaSessionWatch ->");
+        Console.WriteLine("    oa-session.exe watch) chạy cùng Windows và tự khởi động stack khi app xuất hiện.");
+        Console.WriteLine("  - Đóng MỘT app vẫn giữ nguyên toàn bộ stack; đóng CẢ HAI app stack mới tắt sạch.");
         Console.WriteLine("  - Home: %LOCALAPPDATA%\\DEX (payload giải nén ở payload\\<version>, log ở logs\\).");
     }
 
@@ -273,29 +273,8 @@ static partial class Dex
         }
 
         _currentLogPath = Path.Combine(LogsDir, "dex-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
-        InitUi(o.Plain, o.Status || o.KillDry);
+        InitUi(o.Plain, o.Status);
         NormalizeProxyEnv();
-
-        if (o.KillDry)
-        {
-            List<string> excl;
-            List<ProcItem> found = FindStackProcesses(out excl);
-            Console.WriteLine("DEX kill dry run - nothing is killed");
-            Console.WriteLine("would stop (" + found.Count + "): " + (found.Count == 0 ? "(none)" : JoinProcNames(found)));
-            foreach (ProcItem it in found)
-                Console.WriteLine("  pid=" + it.Pid + "  " + it.Label + "  (" + it.Name + ")");
-            if (excl.Count > 0) Console.WriteLine("excluded by env: " + string.Join(", ", excl.ToArray()));
-            return 0;
-        }
-
-        if (o.Cleanup)
-        {
-            try { Directory.CreateDirectory(LogsDir); } catch { }
-            OpenLog(_currentLogPath);
-            bool ok = RunCleanupOnly(o);
-            CloseLog();
-            return ok ? 0 : 1;
-        }
 
         if (o.Status)
         {

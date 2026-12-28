@@ -12,8 +12,8 @@ static partial class Dex
     class InstalledChecks
     {
         public string InstallDir;
-        public bool Runtime, Agent, Plugin, Gateway, Rotator, Shortcuts;
-        public bool All { get { return Runtime && Agent && Plugin && Gateway && Rotator; } }
+        public bool Runtime, Agent, Plugin, Gateway, Rotator, Shortcuts, Watcher;
+        public bool All { get { return Runtime && Agent && Plugin && Gateway && Rotator && Watcher; } }
     }
 
     static InstalledChecks CheckInstalled(Options o)
@@ -31,6 +31,7 @@ static partial class Dex
         c.Gateway = File.Exists(Path.Combine(LocalAppDataDir, @"agy-byom\bin\agy-byom.exe"));
         c.Rotator = File.Exists(Path.Combine(LocalAppDataDir, @"UnlimitedCode\unlimitedcode.exe"));
         c.Shortcuts = File.Exists(Path.Combine(DesktopDir, "Antigravity.lnk")) && File.Exists(Path.Combine(DesktopDir, "OpenCode.lnk"));
+        c.Watcher = WatcherRegistered();
         return c;
     }
 
@@ -45,10 +46,10 @@ static partial class Dex
         InstalledChecks c = CheckInstalled(o);
         bool agy = AgyRunning();
         bool oc = OcRunning();
-        bool anyStack = StackProcessAlive() || PortOpen(24210);
+        bool anyStack = StackProcessAlive();
         BoxTop("TRẠNG THÁI");
         BoxParts(FgB("STACK      "), anyStack ? Ok("ĐANG CHẠY") : Mute("TẮT"),
-            Mu(anyStack ? "  stack đang phục vụ app đang mở" : "  không có tiến trình nền"));
+            Mu(anyStack ? "  stack đang phục vụ app đang mở" : "  stack tắt — mở app để bật"));
         BoxParts(FgB("ỨNG DỤNG   "), Mu("Antigravity "), agy ? Ac("● chạy") : Mu("○ tắt"),
             Mu("     OpenCode "), oc ? Ac("● chạy") : Mu("○ tắt"));
         BoxParts(FgB("CỔNG       "),
@@ -59,7 +60,8 @@ static partial class Dex
             Mu("3425 "), PortOpen(3425) ? Ac("●") : Mu("○"));
         BoxParts(FgB("CÀI ĐẶT    "),
             Dot(c.Runtime, "runtime ", "  "), Dot(c.Agent, "agent ", "  "), Dot(c.Plugin, "plugin ", "  "),
-            Dot(c.Gateway, "gateway ", "  "), Dot(c.Rotator, "rotator ", "  "), Dot(c.Shortcuts, "shortcut", ""));
+            Dot(c.Gateway, "gateway ", "  "), Dot(c.Rotator, "rotator ", "  "), Dot(c.Shortcuts, "shortcut ", "  "),
+            Dot(c.Watcher, "watcher", ""));
         BoxBottom();
     }
 
@@ -73,14 +75,14 @@ static partial class Dex
         BoxTop("ĐIỀU KHIỂN");
         MenuRow("1", "Cài đặt toàn bộ", "dừng tiến trình cũ → tải thứ thiếu → cấu hình");
         MenuRow("2", "Kiểm chứng", "chạy verify.ps1 · PASS/FAIL toàn bộ stack");
-        MenuRow("3", "Dọn tiến trình", "tắt mọi tiến trình stack đang chạy");
-        MenuRow("4", "Mở Antigravity", "stack tự lên theo app · tắt sạch khi đóng app");
-        MenuRow("5", "Mở OpenCode", "stack tự lên theo app · tắt sạch khi đóng app");
+        MenuRow("3", "Chẩn đoán", "oa-session doctor · node, cổng, service, env");
+        MenuRow("4", "Mở Antigravity", "stack tự lên theo app · đóng cả hai app mới tắt");
+        MenuRow("5", "Mở OpenCode", "stack tự lên theo app · đóng cả hai app mới tắt");
         MenuRow("6", "Gỡ cài đặt", "xoá runtime, agent, plugin, shortcut, env");
         MenuRow("7", "Xem log", "log lần chạy gần nhất");
         MenuRow("8", "Làm mới", "vẽ lại trạng thái");
         MenuRow("9", "Mở cả hai app", "Antigravity + OpenCode · chờ stack đủ cổng");
-        MenuRow("0", "Thoát", "thoát DEX Terminal · stack tắt, không chạy nền");
+        MenuRow("0", "Thoát", "thoát DEX · đóng cả hai app là stack tắt");
         BoxSep();
         BoxParts(Mu("  Nhập số, nối chuỗi để chạy liền: "), AcB("14"), Mu(" = cài xong mở Antigravity · "), AcB("0"), Mu(" = thoát"));
         BoxBottom();
@@ -131,7 +133,9 @@ static partial class Dex
         return "-InstallDir " + PsQuote(dir);
     }
 
-    // ---- autostart cleanup (never let anything start with Windows) ----
+    // ---- autostart cleanup: legacy Startup items + scheduled task only ----
+    // HKCU Run OaSessionWatch (oa-session.exe watch) is ours and stays: it is the hidden
+    // watcher that brings the stack up whenever an app opens.
     static List<string> CleanAutostart(out bool ok)
     {
         List<string> removed = new List<string>();
@@ -234,7 +238,7 @@ static partial class Dex
     {
         Banner();
         SegFg("  DEX tự chạy hết: ", true);
-        SegMuted("dừng tiến trình cũ → tải & cài thứ thiếu → cấu hình → chặn auto-start → shortcut → kiểm chứng");
+        SegMuted("dừng tiến trình cũ → tải & cài thứ thiếu → cấu hình → dọn autostart cũ → shortcut → kiểm chứng");
         EndLine();
         LineBlank();
         Stopwatch total = Stopwatch.StartNew();
@@ -299,24 +303,24 @@ static partial class Dex
             StageRec r2 = new StageRec(); r2.N = 2; r2.Name = "Cài & cấu hình stack"; r2.State = ok2 ? 0 : 1; r2.Note = note2; recs.Add(r2);
         }
 
-        // ---- 3. no autostart ----
+        // ---- 3. legacy autostart cleanup (Startup folder + scheduled task; watcher stays) ----
         if (fatal)
         {
-            StageStart(3, "Chặn khởi động cùng Windows");
-            StageEnd(3, "Chặn khởi động cùng Windows", 2, "bỏ qua", -1);
-            StageRec r3 = new StageRec(); r3.N = 3; r3.Name = "Chặn auto-start"; r3.State = 2; r3.Note = "bỏ qua"; recs.Add(r3);
+            StageStart(3, "Dọn autostart cũ");
+            StageEnd(3, "Dọn autostart cũ", 2, "bỏ qua", -1);
+            StageRec r3 = new StageRec(); r3.N = 3; r3.Name = "Dọn autostart cũ"; r3.State = 2; r3.Note = "bỏ qua"; recs.Add(r3);
         }
         else
         {
-            StageStart(3, "Chặn khởi động cùng Windows (Startup + scheduled task)");
+            StageStart(3, "Dọn autostart cũ (Startup + scheduled task)");
             sw = Stopwatch.StartNew();
             bool ok3;
             List<string> removed = CleanAutostart(out ok3);
             sw.Stop();
-            string note3 = removed.Count == 0 ? "không có mục autostart nào" : "đã xoá: " + string.Join(", ", removed.ToArray());
+            string note3 = removed.Count == 0 ? "không có mục autostart cũ" : "đã xoá: " + string.Join(", ", removed.ToArray());
             if (!ok3) { note3 += " · vẫn còn mục không xoá được"; allOk = false; }
-            StageEnd(3, "Chặn khởi động cùng Windows", ok3 ? 0 : 1, note3, sw.Elapsed.TotalSeconds);
-            StageRec r3 = new StageRec(); r3.N = 3; r3.Name = "Chặn auto-start"; r3.State = ok3 ? 0 : 1; r3.Note = note3; recs.Add(r3);
+            StageEnd(3, "Dọn autostart cũ", ok3 ? 0 : 1, note3, sw.Elapsed.TotalSeconds);
+            StageRec r3 = new StageRec(); r3.N = 3; r3.Name = "Dọn autostart cũ"; r3.State = ok3 ? 0 : 1; r3.Note = note3; recs.Add(r3);
         }
 
         // ---- 4. shortcuts ----
@@ -435,25 +439,6 @@ static partial class Dex
         else LineWarn("  verify.ps1 exit " + vr.ExitCode + " (không đọc được dòng Summary)");
         LineBlank();
         return ok;
-    }
-
-    static bool RunCleanupOnly(Options o)
-    {
-        Banner();
-        LineFg("  Dọn tiến trình stack");
-        LineBlank();
-        List<string> excl; List<ProcItem> remain;
-        List<ProcItem> killed = StopStackProcesses(out excl, out remain);
-        if (killed.Count == 0) LineMuted("  Không có tiến trình stack nào đang chạy.");
-        foreach (ProcItem it in killed)
-        {
-            SegAccent("  ● ", true); SegFg(it.Label + " (" + it.Name + ")", false); SegMuted("  pid " + it.Pid); EndLine();
-        }
-        if (excl.Count > 0) LineMuted("  Bỏ qua (exclude): " + string.Join(", ", excl.ToArray()));
-        if (remain.Count > 0) LineDanger("  Còn sót: " + JoinProcNames(remain));
-        else if (killed.Count > 0) LineAccent("  ✔ Đã tắt sạch " + killed.Count + " tiến trình.");
-        LineBlank();
-        return remain.Count == 0;
     }
 
     static void LinePortStatus(int port, string label, bool up)

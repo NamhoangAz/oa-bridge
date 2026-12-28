@@ -3,7 +3,9 @@
   oa-bridge portable installer (Windows 10/11, PowerShell 5.1+).
   Installs the Antigravity -> agy-byom (24180) -> oa-bridge (24210) -> OpenCode service
   -> UnlimitedCode IP rotator (42987/42988) stack on a fresh machine, plus the oa-session.exe
-  lifecycle host (stack ON while Antigravity/OpenCode is open, 100% OFF when either closes).
+  lifecycle host (stack ON while Antigravity or OpenCode is open; stays up while EITHER app is
+  open, tears down when BOTH are closed) and the hidden watcher OaSessionWatch (HKCU Run ->
+  oa-session.exe watch) that brings the stack up however the app was launched.
 
   Auto-installs the missing prerequisites first (skip with -NoAutoInstall):
     Node.js 24 LTS        nodejs.org zip -> %LOCALAPPDATA%\Programs\nodejs\<ver> + user PATH
@@ -18,6 +20,7 @@
     %LOCALAPPDATA%\agy-byom\bin\agy-byom.exe             gateway (installed via npx agy-byom)
     %APPDATA%\agy-byom\config.json                       provider ocfree -> 127.0.0.1:24210/v1
     Desktop + Start Menu shortcuts -> oa-session.exe (ReadOnly)
+    HKCU Run OaSessionWatch -> "<InstallDir>\oa-session.exe" watch (hidden, single instance)
 
   Usage:
     powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -305,6 +308,58 @@ function Start-AgyGateway([string]$agyBin, [string]$workDir, [int]$TimeoutSec) {
   return (Wait-Port 24180 $TimeoutSec)
 }
 
+function Ensure-CaBundle([int]$WaitSec) {
+  # agy-byom writes %APPDATA%\agy-byom\certs\ca-bundle.pem (Windows ROOT store PEM + its
+  # local CA PEM) on serve. When it did not (older build, early exit) the installer used to
+  # warn "CA bundle not created yet" and skip the cert env; instead wait briefly, then build
+  # the same bundle here so SSL_CERT_FILE/AGY_CA_CERT point at a real file. oa-session.exe
+  # repeats the same fallback on every Antigravity start.
+  $certDir = Join-Path $env:APPDATA 'agy-byom\certs'
+  $bundle = Join-Path $certDir 'ca-bundle.pem'
+  $localCrt = Join-Path $certDir 'ca.crt'
+  $hasBundle = { (Test-Path -LiteralPath $bundle) -and ((Get-Item -LiteralPath $bundle).Length -gt 0) }
+  if (& $hasBundle) { return $bundle }
+  $deadline = (Get-Date).AddSeconds($WaitSec)
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 400
+    if (& $hasBundle) { return $bundle }
+  }
+  $sb = New-Object System.Text.StringBuilder
+  $seen = @{}
+  $locs = @([System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser, [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
+  foreach ($loc in $locs) {
+    try {
+      $st = New-Object System.Security.Cryptography.X509Certificates.X509Store([System.Security.Cryptography.X509Certificates.StoreName]::Root, $loc)
+      $st.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+      foreach ($c in $st.Certificates) {
+        try {
+          if ($c.NotAfter.ToUniversalTime() -le [DateTime]::UtcNow) { continue }
+          if ($seen.ContainsKey($c.Thumbprint)) { continue }
+          $seen[$c.Thumbprint] = $true
+          $b64 = [Convert]::ToBase64String($c.RawData)
+          [void]$sb.Append("-----BEGIN CERTIFICATE-----`n")
+          for ($i = 0; $i -lt $b64.Length; $i += 64) {
+            [void]$sb.Append($b64.Substring($i, [Math]::Min(64, $b64.Length - $i))).Append("`n")
+          }
+          [void]$sb.Append("-----END CERTIFICATE-----`n")
+        } catch { }
+      }
+      $st.Close()
+    } catch { }
+  }
+  if (Test-Path -LiteralPath $localCrt) {
+    $localTxt = ([IO.File]::ReadAllText($localCrt)).Trim()
+    if ($localTxt) { [void]$sb.Append($localTxt).Append("`n") }
+  }
+  if ($sb.Length -eq 0) { return '' }
+  if (-not (Test-Path -LiteralPath $certDir)) { New-Item -ItemType Directory -Force -Path $certDir | Out-Null }
+  $tmp = $bundle + '.tmp'
+  [IO.File]::WriteAllText($tmp, $sb.ToString(), $script:Utf8NoBom)
+  if (Test-Path -LiteralPath $bundle) { Remove-Item -LiteralPath $bundle -Force -ErrorAction SilentlyContinue }
+  Move-Item -LiteralPath $tmp -Destination $bundle -Force
+  return $bundle
+}
+
 # ---------------------------------------------------------------- auto-install prerequisites
 
 $script:TempRoot = ''
@@ -380,6 +435,31 @@ function Get-KillExcludeSet {
   return $set
 }
 
+function Get-WatcherProcesses {
+  # Hidden watcher registered as HKCU Run OaSessionWatch: oa-session.exe watch. It is a
+  # single instance that stays for the whole logon session and spawns the stack host when
+  # either app opens, so it is never treated as a running stack session.
+  $out = @()
+  try {
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='oa-session.exe'" -ErrorAction Stop)) {
+      $cmd = [string]$p.CommandLine
+      if ($cmd -match '(?i)\swatch(\s|$)') {
+        $out += [pscustomobject]@{ Pid = [int]$p.ProcessId; CommandLine = $cmd }
+      }
+    }
+  } catch { }
+  return @($out)
+}
+
+function Stop-Watcher {
+  $killed = 0
+  foreach ($w in @(Get-WatcherProcesses)) {
+    try { Stop-Process -Id $w.Pid -Force -ErrorAction Stop; $killed++ } catch { }
+  }
+  if ($killed -gt 0) { Start-Sleep -Milliseconds 600 }
+  return $killed
+}
+
 function Get-StackProcessList {
   # Every running process owned by the stack: app binaries plus stack-owned helpers
   # matched by command line. Names in OA_KILL_EXCLUDE / DEX_KILL_EXCLUDE are skipped
@@ -414,15 +494,18 @@ function Get-StackProcessList {
         }
       }
       if (-not $hit) { continue }
+      if ($base -ieq 'oa-session' -and $cmd -match '(?i)\swatch(\s|$)') { continue }
       if ($excl.ContainsKey($base.ToLowerInvariant())) { continue }
       $seen[$procId] = $true
       [void]$out.Add([pscustomobject]@{ Pid = $procId; Name = $base; CommandLine = $cmd })
     }
   } catch {
+    $watchPids = @{}
+    foreach ($w in @(Get-WatcherProcesses)) { $watchPids[$w.Pid] = $true }
     foreach ($n in $direct) {
       if ($excl.ContainsKey($n.ToLowerInvariant())) { continue }
       foreach ($p in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
-        if ($p.Id -eq $selfPid -or $seen.ContainsKey($p.Id)) { continue }
+        if ($p.Id -eq $selfPid -or $seen.ContainsKey($p.Id) -or $watchPids.ContainsKey($p.Id)) { continue }
         $seen[$p.Id] = $true
         [void]$out.Add([pscustomobject]@{ Pid = $p.Id; Name = $p.ProcessName; CommandLine = '' })
       }
@@ -458,9 +541,22 @@ function Assert-NoStackAppRunning {
   $excl = @{}
   if ($StopRunningApps) { $excl = Get-KillExcludeSet }
   $running = @()
-  foreach ($n in @('oa-session', 'Antigravity', 'Antigravity IDE', 'OpenCode', 'opencode-desktop', 'opencode-cli', 'unlimitedcode', 'magpie', 'magpie-bun', 'agy-byom')) {
+  foreach ($n in @('Antigravity', 'Antigravity IDE', 'OpenCode', 'opencode-desktop', 'opencode-cli', 'unlimitedcode', 'magpie', 'magpie-bun', 'agy-byom')) {
     if ($excl.ContainsKey($n.ToLowerInvariant())) { continue }
     if (Get-Process -Name $n -ErrorAction SilentlyContinue) { $running += $n }
+  }
+  # oa-session: only a real host counts; the hidden watcher (HKCU Run OaSessionWatch,
+  # `oa-session.exe watch`) is single-instance and lives for the whole logon session.
+  if (-not $excl.ContainsKey('oa-session')) {
+    $hostRunning = $false
+    try {
+      foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='oa-session.exe'" -ErrorAction Stop)) {
+        if ([string]$p.CommandLine -notmatch '(?i)\swatch(\s|$)') { $hostRunning = $true; break }
+      }
+    } catch {
+      if (Get-Process -Name 'oa-session' -ErrorAction SilentlyContinue) { $hostRunning = $true }
+    }
+    if ($hostRunning) { $running += 'oa-session' }
   }
   $running = @($running | Select-Object -Unique)
   if ($running.Count -gt 0) {
@@ -727,6 +823,8 @@ function Invoke-Install {
 
   # 3. Runtime files
   Write-Step "Installing runtime files -> $InstallDir"
+  $wkilled = Stop-Watcher
+  if ($wkilled -gt 0) { Write-Info "stopped running watcher ($wkilled) before replacing oa-session.exe" }
   foreach ($f in @('bridge.mjs', 'run-bridge-hidden.cmd', 'start-bridge.cmd', 'retry-opencode.cmd', 'oa-session.cs', 'oa-session.exe', 'build-oa-session.cmd')) {
     Install-File (Join-Path $SrcFiles $f) (Join-Path $InstallDir $f) 'runtime'
   }
@@ -851,17 +949,21 @@ function Invoke-Install {
       & $agyBin sync-antigravity 2>&1 | ForEach-Object { Write-Info "sync-antigravity: $_" }
       $syncExit = $LASTEXITCODE
       if ($syncExit -eq 0) { Write-Ok 'sync-antigravity ok' } else { Write-Warn2 "sync-antigravity exited $syncExit" }
+      # agy-byom serve/desktop-hook writes ca-bundle.pem; wait for it, then build it if missing.
+      $bundleNow = Ensure-CaBundle 15
+      if ($bundleNow) { Write-Ok "CA bundle ready: $bundleNow ($((Get-Item -LiteralPath $bundleNow).Length) bytes)" }
+      else { Write-Warn2 'CA bundle still missing after agy-byom serve; oa-session.exe rebuilds it on Antigravity start' }
     } else {
       Write-Warn2 'gateway did not open 127.0.0.1:24180 within 15s; sync-antigravity skipped'
     }
     $killed = Stop-AgyGateway
-    Write-Ok "gateway stopped ($killed process(es)); stack stays off until Antigravity opens"
+    Write-Ok "gateway stopped ($killed process(es)); stack stays off until Antigravity or OpenCode opens"
   }
 
-  # 11. HKCU environment (optional; oa-session.exe also sets these directly for Antigravity)
+  # 11. HKCU environment (oa-session.exe mirrors the same values on every Antigravity start)
   if (-not $SkipUserEnv) {
     Write-Step 'Setting user environment variables (HKCU)'
-    $envNames = @('CLOUD_CODE_URL', 'GOOGLE_GEMINI_BASE_URL', 'AICODE_ENDPOINT_URL', 'GEMINI_API_KEY', 'AGY_CA_CERT', 'SSL_CERT_FILE', 'AGY_BYOM_USER_ENV')
+    $envNames = @('CLOUD_CODE_URL', 'GOOGLE_GEMINI_BASE_URL', 'AICODE_ENDPOINT_URL', 'GEMINI_API_KEY', 'AGY_CA_CERT', 'SSL_CERT_FILE', 'AGY_BYOM_USER_ENV', 'AGY_BYOM_USER_SSL_CERT_FILE')
     $oldEnv = @{}
     foreach ($n in $envNames) { $oldEnv[$n] = [Environment]::GetEnvironmentVariable($n, 'User') }
     [IO.File]::WriteAllText((Join-Path $script:BackupDir 'hkcu-env.json'), ($oldEnv | ConvertTo-Json -Depth 4), $script:Utf8NoBom)
@@ -870,13 +972,14 @@ function Invoke-Install {
     [Environment]::SetEnvironmentVariable('AICODE_ENDPOINT_URL', 'http://127.0.0.1:24180', 'User')
     [Environment]::SetEnvironmentVariable('GEMINI_API_KEY', 'agy-byom-local', 'User')
     [Environment]::SetEnvironmentVariable('AGY_BYOM_USER_ENV', 'http://127.0.0.1:24180', 'User')
-    $caCert = Join-Path $env:APPDATA 'agy-byom\certs\ca-bundle.pem'
-    if (Test-Path -LiteralPath $caCert) {
+    $caCert = Ensure-CaBundle 0
+    if ($caCert) {
       [Environment]::SetEnvironmentVariable('AGY_CA_CERT', $caCert, 'User')
       [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $caCert, 'User')
-      Write-Ok "env set; CA bundle: $caCert"
+      [Environment]::SetEnvironmentVariable('AGY_BYOM_USER_SSL_CERT_FILE', $caCert, 'User')
+      Write-Ok "env set; CA bundle: $caCert ($((Get-Item -LiteralPath $caCert).Length) bytes)"
     } else {
-      Write-Warn2 "CA bundle not created yet: $caCert (agy-byom creates it on first serve; oa-session skips cert env until then)"
+      Write-Warn2 "CA bundle could not be created: $(Join-Path $env:APPDATA 'agy-byom\certs\ca-bundle.pem') (oa-session.exe retries on every Antigravity start)"
     }
   }
 
@@ -889,15 +992,46 @@ function Invoke-Install {
     Write-Warn2 'shortcuts skipped (-SkipShortcuts). Run: oa-session.exe repair'
   }
 
+  # 13. Hidden watcher: HKCU Run OaSessionWatch -> oa-session.exe watch (single instance).
+  # It spawns the stack host within ~1s whenever Antigravity or OpenCode appears, however
+  # the app was launched (shortcut, Start Menu, Explorer, the exe), so 24180/42987/24210 are
+  # up before the first request instead of failing with connection refused.
+  Write-Step 'Registering the hidden stack watcher (HKCU Run OaSessionWatch)'
+  $sessionExe = Join-Path $InstallDir 'oa-session.exe'
+  if (Test-Path -LiteralPath $sessionExe) {
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+    $watchCmd = '"' + $sessionExe + '" watch'
+    $oldRun = (Get-ItemProperty -LiteralPath $runKey -Name 'OaSessionWatch' -ErrorAction SilentlyContinue).OaSessionWatch
+    if ($oldRun) {
+      [IO.File]::WriteAllText((Join-Path $script:BackupDir 'hkcu-run-OaSessionWatch.txt'), [string]$oldRun, $script:Utf8NoBom)
+    }
+    Set-ItemProperty -LiteralPath $runKey -Name 'OaSessionWatch' -Value $watchCmd
+    Write-Ok "OaSessionWatch = $watchCmd"
+    Stop-Watcher | Out-Null
+    Start-Process -FilePath $sessionExe -ArgumentList 'watch' -WorkingDirectory $InstallDir -WindowStyle Hidden
+    $wDeadline = (Get-Date).AddSeconds(5)
+    $wList = @()
+    while ((Get-Date) -lt $wDeadline) {
+      $wList = @(Get-WatcherProcesses)
+      if ($wList.Count -gt 0) { break }
+      Start-Sleep -Milliseconds 300
+    }
+    if ($wList.Count -gt 0) { Write-Ok "watcher running (pid $($wList[0].Pid)); stack stays off until Antigravity or OpenCode opens" }
+    else { Write-Warn2 'watcher did not stay up now; it will start at next logon from HKCU Run' }
+  } else {
+    Write-Warn2 "oa-session.exe missing at $sessionExe; watcher not registered"
+  }
+
   Write-Host ''
   Write-Host 'Install complete.' -ForegroundColor Green
   Write-Host "  Runtime dir : $InstallDir"
   Write-Host "  Backup dir  : $($script:BackupDir)"
   Write-Host ''
   Write-Host 'Next steps:' -ForegroundColor White
-  Write-Host '  1. Open Antigravity from the Desktop shortcut (it starts gateway 24180 + OpenCode service + IP rotator + bridge 24210).'
+  Write-Host '  1. Open Antigravity (shortcut, Start Menu or the exe). The hidden watcher starts the stack: gateway 24180 + OpenCode service + IP rotator + bridge 24210.'
   Write-Host '  2. Pick model deepseek-v4.1-flash-free in Antigravity.'
-  Write-Host '  3. Run verify.ps1 (-Chat for a live round-trip). Closing Antigravity or OpenCode stops the whole stack.'
+  Write-Host '  3. Run verify.ps1 (-Chat for a live round-trip). Closing ONE app keeps the stack up for the other; closing BOTH stops the stack.'
   Write-Host ''
 }
 

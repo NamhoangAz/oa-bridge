@@ -159,7 +159,14 @@ foreach ($f in @('server.ts', 'tui.tsx', 'gui-experimental.js')) {
 }
 
 $ucExe = Join-Path $env:LOCALAPPDATA 'UnlimitedCode\unlimitedcode.exe'
-if (Test-Path -LiteralPath $ucExe) { Pass "UnlimitedCode binary: $ucExe" } else { Fail "missing UnlimitedCode binary: $ucExe" }
+if (Test-Path -LiteralPath $ucExe) {
+  Pass "UnlimitedCode binary: $ucExe"
+  $ucVer = (& $ucExe --version 2>$null | Select-Object -First 1)
+  if ($ucVer) { $ucVer = ([string]$ucVer).Trim() }
+  if ($ucVer -eq '0.3.6') { Pass "UnlimitedCode version $ucVer" }
+  elseif ($ucVer) { Warn "UnlimitedCode version is '$ucVer' (kit ships 0.3.6; re-run install.ps1 to update)" }
+  else { Warn 'could not read UnlimitedCode --version' }
+} else { Fail "missing UnlimitedCode binary: $ucExe" }
 
 $agyBin = Join-Path $env:LOCALAPPDATA 'agy-byom\bin\agy-byom.exe'
 if (Test-Path -LiteralPath $agyBin) { Pass "agy-byom binary: $agyBin" } else { Fail "missing agy-byom binary: $agyBin" }
@@ -188,6 +195,34 @@ if (Test-Path -LiteralPath $agyCfgPath) {
   Fail "missing agy-byom config: $agyCfgPath"
 }
 
+# CA bundle + HKCU env (agy-byom serve writes both; oa-session.exe rebuilds the bundle and
+# re-applies the env on every Antigravity start if agy-byom did not)
+$certDir = Join-Path $env:APPDATA 'agy-byom\certs'
+$caBundle = Join-Path $certDir 'ca-bundle.pem'
+if ((Test-Path -LiteralPath $caBundle) -and ((Get-Item -LiteralPath $caBundle).Length -gt 0)) {
+  Pass "CA bundle present: $caBundle ($((Get-Item -LiteralPath $caBundle).Length) bytes)"
+} else {
+  Fail "CA bundle missing or empty: $caBundle (open Antigravity once, or run: oa-session.exe antigravity)"
+}
+$caLocal = Join-Path $certDir 'ca.crt'
+if (Test-Path -LiteralPath $caLocal) { Pass "agy-byom local CA: $caLocal" }
+else { Warn "agy-byom local CA missing: $caLocal (written on first agy-byom serve)" }
+
+$envExpect = [ordered]@{
+  'CLOUD_CODE_URL'         = 'http://127.0.0.1:24180'
+  'GOOGLE_GEMINI_BASE_URL' = 'http://127.0.0.1:24180'
+  'AICODE_ENDPOINT_URL'    = 'http://127.0.0.1:24180'
+  'AGY_BYOM_USER_ENV'      = 'http://127.0.0.1:24180'
+  'GEMINI_API_KEY'         = 'agy-byom-local'
+  'AGY_CA_CERT'            = $caBundle
+  'SSL_CERT_FILE'          = $caBundle
+}
+foreach ($n in $envExpect.Keys) {
+  $v = [Environment]::GetEnvironmentVariable($n, 'User')
+  if ($v -ieq $envExpect[$n]) { Pass "HKCU $n = $v" }
+  else { Fail "HKCU $n = '$v' (expected '$($envExpect[$n])')" }
+}
+
 $settingsFound = $false
 $settingsSynced = $false
 foreach ($s in @("$env:USERPROFILE\.gemini\antigravity\settings.json", "$env:USERPROFILE\.gemini\antigravity-cli\settings.json")) {
@@ -208,6 +243,16 @@ foreach ($entry in @('agy-byom.vbs', 'AntigravityCustomTheme.lnk')) {
 }
 $task = Get-ScheduledTask -TaskName 'OA-Bridge-Stack' -ErrorAction SilentlyContinue
 if ($task) { Fail 'scheduled task OA-Bridge-Stack exists (should be removed)' } else { Pass 'no scheduled task OA-Bridge-Stack' }
+
+# Watcher: hidden single instance from HKCU Run; starts the stack however the app was opened.
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$watchVal = ''
+try { $watchVal = [string](Get-ItemProperty -LiteralPath $runKey -Name 'OaSessionWatch' -ErrorAction Stop).OaSessionWatch } catch { }
+if ($watchVal -match 'oa-session\.exe"?\s+watch') { Pass "HKCU Run OaSessionWatch = $watchVal" }
+else { Fail "HKCU Run OaSessionWatch missing or wrong: '$watchVal'" }
+$watchers = @(Get-CimInstance Win32_Process -Filter "Name='oa-session.exe'" -ErrorAction SilentlyContinue | Where-Object { [string]$_.CommandLine -match '(?i)\swatch(\s|$)' })
+if ($watchers.Count -gt 0) { Pass "watcher process running (pid $($watchers[0].ProcessId))" }
+else { Warn 'watcher process not running now (starts at logon from HKCU Run OaSessionWatch; install.ps1 starts it at the end)' }
 
 # Shortcut checks (ASCII names via WScript.Shell; non-ASCII via raw byte probe like oa-session.exe)
 $ws = New-Object -ComObject WScript.Shell
@@ -237,6 +282,16 @@ foreach ($l in $lnks) {
     if ($hay.IndexOf('oa-session.exe', [StringComparison]::OrdinalIgnoreCase) -ge 0) { Pass "shortcut bytes -> oa-session.exe: $(Split-Path -Leaf $l.Path)" }
     else { Fail "shortcut unreadable and not pointing at oa-session.exe: $($l.Path)" }
   }
+}
+
+$agyIdeLnk = Join-Path $programs 'Antigravity IDE\Antigravity IDE.lnk'
+if (Test-Path -LiteralPath $agyIdeLnk) {
+  try {
+    $scIde = $ws.CreateShortcut($agyIdeLnk)
+    if ($scIde.TargetPath -ieq $expectedExe) { Pass 'Antigravity IDE Start Menu shortcut -> oa-session.exe' }
+    elseif ($scIde.TargetPath -match '(?i)Antigravity( IDE)?\.exe$') { Warn "Antigravity IDE shortcut points straight at $($scIde.TargetPath) (run: oa-session.exe repair)" }
+    else { Skip "Antigravity IDE shortcut points elsewhere: $($scIde.TargetPath)" }
+  } catch { Skip 'Antigravity IDE shortcut unreadable' }
 }
 
 # ------------------------------------------------------------------ live checks

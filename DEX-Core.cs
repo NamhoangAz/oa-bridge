@@ -11,16 +11,18 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32;
 
 static partial class Dex
 {
-    const string Version = "1.2.0";
+    const string Version = "1.3.0";
     const string ExeName = "DEX-Terminal.exe";
 
     class Options
     {
-        public bool Help, ShowVersion, Status, KillDry, Auto, Menu, Verify, Cleanup, Uninstall, Purge, Yes;
+        public bool Help, ShowVersion, Status, Auto, Menu, Verify, Uninstall, Purge, Yes;
         public bool NoStop, NoMenu, NoSelfInstall, NoShortcuts, Plain, Doctor;
         public string OpenMode;
         public string InstallDir;
@@ -47,11 +49,9 @@ static partial class Dex
             if (low == "--help" || low == "-h" || low == "/?") o.Help = true;
             else if (low == "--version" || low == "-v") o.ShowVersion = true;
             else if (low == "--status") o.Status = true;
-            else if (low == "--kill-dry") o.KillDry = true;
             else if (low == "--auto" || low == "--install") o.Auto = true;
             else if (low == "--menu") o.Menu = true;
             else if (low == "--verify") o.Verify = true;
-            else if (low == "--cleanup" || low == "--kill") o.Cleanup = true;
             else if (low == "--uninstall") o.Uninstall = true;
             else if (low == "--purge") { o.Uninstall = true; o.Purge = true; }
             else if (low == "--yes" || low == "-y") o.Yes = true;
@@ -347,6 +347,10 @@ static partial class Dex
                     string cmd = Convert.ToString(mo["CommandLine"]) ?? "";
                     string baseName = Path.GetFileNameWithoutExtension(name);
                     if (baseName.Length == 0 || pid == selfPid || seen.Contains(pid)) continue;
+                    // Hidden watcher (HKCU Run OaSessionWatch -> "oa-session.exe" watch): lives
+                    // for the whole logon session, never a stack process to stop or report.
+                    if (string.Equals(baseName, "oa-session", StringComparison.OrdinalIgnoreCase) &&
+                        IsWatcherCmd(cmd)) continue;
                     string label = null;
                     if (IsStackName(baseName)) label = baseName;
                     else label = StackCmdLabel(baseName, cmd);
@@ -464,11 +468,48 @@ static partial class Dex
     static bool AgyRunning() { return AnyProc("Antigravity") || AnyProc("Antigravity IDE"); }
     static bool OcRunning() { return AnyProc("OpenCode") || AnyProc("opencode-desktop"); }
 
+    static bool IsWatcherCmd(string cmd)
+    {
+        return !string.IsNullOrEmpty(cmd) && Regex.IsMatch(cmd, @"\swatch(\s|$)", RegexOptions.IgnoreCase);
+    }
+
+    // HKCU Run OaSessionWatch (set by install.ps1): the hidden watcher that spawns the stack
+    // host whenever Antigravity or OpenCode appears, however the app was launched.
+    static bool WatcherRegistered()
+    {
+        try
+        {
+            object v = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "OaSessionWatch", null);
+            string s = Convert.ToString(v) ?? "";
+            return s.IndexOf("oa-session", StringComparison.OrdinalIgnoreCase) >= 0 && IsWatcherCmd(s);
+        }
+        catch { return false; }
+    }
+
+    // Stack is UP when a stack port is listening or a lifecycle host (non-watch oa-session.exe)
+    // is running. App windows alone do not count, and the hidden watcher is not a host: it
+    // stays for the whole logon session regardless of whether any app is open.
     static bool StackProcessAlive()
     {
-        string[] watch = new string[] { "oa-session", "Antigravity", "Antigravity IDE", "OpenCode", "opencode-desktop", "opencode-cli", "unlimitedcode", "magpie", "magpie-bun", "agy-byom" };
-        foreach (string n in watch) if (AnyProc(n)) return true;
-        return false;
+        if (PortOpen(24210) || PortOpen(24180) || PortOpen(42987)) return true;
+        try
+        {
+            ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT ProcessId, Name, CommandLine FROM Win32_Process WHERE Name='oa-session.exe'");
+            foreach (ManagementObject mo in searcher.Get())
+            {
+                try
+                {
+                    string cmd = Convert.ToString(mo["CommandLine"]) ?? "";
+                    if (!IsWatcherCmd(cmd)) return true;
+                }
+                finally { mo.Dispose(); }
+            }
+            return false;
+        }
+        catch
+        {
+            return AnyProc("opencode-cli") || AnyProc("agy-byom") || AnyProc("unlimitedcode") || AnyProc("magpie");
+        }
     }
 
     // ---- job object: helper children die with DEX (never used for the app lifecycle host) ----

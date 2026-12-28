@@ -15,6 +15,37 @@ Antigravity (model: deepseek-v4.1-flash-free)
 
 Kèm theo là `oa-session.exe` — lifecycle host: **mở Antigravity là tự bật đủ stack; đóng app là tắt phần stack của app đó** (mở Antigravity + OpenCode cùng lúc thì đóng một app không cắt app kia). **Không Startup, không scheduled task, không watchdog** — không có gì chạy nền khi hai app đóng.
 
+## DEX Terminal — 1 file `.exe`, bấm 1 phát (v1.1.0)
+
+`DEX-Terminal.exe` (release `v1.1.0`, 3.9 MB, build từ 4 file `DEX-*.cs` bằng `csc.exe` có sẵn của Windows) gộp toàn bộ kit thành **một chương trình console duy nhất** — trong exe nhúng sẵn `payload.zip` gồm `install.ps1`, `verify.ps1`, `uninstall.ps1` và `files\**`; không cần tải zip, không cần cài thêm runtime nào.
+
+```powershell
+# tải từ release (hoặc dùng dist\DEX-Terminal.exe trong repo)
+gh release download v1.1.0 -R NamhoangAz/oa-bridge -p DEX-Terminal.exe
+.\DEX-Terminal.exe
+```
+
+- **Lần đầu** (máy chưa cài đủ runtime/agent/plugin/gateway/rotator): tự chạy **pipeline 6 bước** rồi chờ Enter để mở menu:
+  1. Dừng tiến trình stack cũ (`oa-session`, Antigravity, OpenCode, `opencode-cli`, `unlimitedcode`, `magpie`, `agy-byom`, `bridge.mjs`, theme daemon)
+  2. Tải & cài thứ còn thiếu (Node 24, Antigravity, OpenCode 2.2.7) + cấu hình toàn bộ stack
+  3. Chặn khởi động cùng Windows (Startup + scheduled task)
+  4. Shortcut `DEX Terminal.lnk` (Desktop + Start Menu) → `%LOCALAPPDATA%\DEX\DEX-Terminal.exe`
+  5. Kiểm chứng (`verify.ps1`: PASS/FAIL/SKIP)
+  6. Hoàn tất
+- **Các lần sau** đã cài đủ: vào thẳng **menu số** (gõ số rồi Enter; nối chuỗi số để chạy liền, ví dụ `14` = cài đặt toàn bộ xong mở Antigravity):
+  `[1] Cài đặt toàn bộ` · `[2] Kiểm chứng` · `[3] Dọn tiến trình` · `[4] Mở Antigravity` · `[5] Mở OpenCode` · `[6] Gỡ cài đặt` · `[7] Xem log` · `[8] Làm mới` · `[0] Thoát`
+- **Home**: `%LOCALAPPDATA%\DEX` — chứa `DEX-Terminal.exe`, `payload\<version>\` (payload giải nén), `logs\dex-<timestamp>.log`, `install-dir.txt` (runtime đang dùng). Tên thư mục runtime luôn kết thúc bằng `oa-bridge`.
+- **Không khởi động cùng Windows**: DEX không tạo Startup entry/task nào; ngược lại nó xoá `agy-byom.vbs`, `AntigravityCustomTheme.lnk`, shortcut `dex`+`terminal`/`oa-bridge` trong Startup và task `OA-Bridge-Stack`. Đóng app là stack tắt sạch; tiến trình con của DEX (`install/verify/uninstall.ps1`) nằm trong job object `KILL_ON_JOB_CLOSE` nên chết theo DEX; app mở bằng `[4]`/`[5]` vẫn do `oa-session.exe` quản lý vòng đời.
+- **Gỡ**: menu `[6]` (hỏi `y/N`, sau đó hỏi xoá luôn DEX) hoặc `DEX-Terminal.exe --uninstall` (giữ DEX) / `--purge` (xoá luôn DEX). Vì exe đang chạy nằm trong home, phần xoá home được giao cho tiến trình `cmd` tạo qua WMI (`Win32_Process.Create`, fallback scheduled task `DEX-Terminal-Cleanup`), chạy sau khi DEX thoát ~2s để không bị job object giết và không bị khoá file.
+
+**Cờ dòng lệnh**: `--auto`/`--install`, `--menu`, `--verify`, `--cleanup`/`--kill`, `--kill-dry`, `--uninstall`, `--purge`, `--status`, `--yes`/`-y`, `--install-dir <path>`, `--no-stop`, `--no-menu`, `--no-self-install`, `--no-shortcuts`, `--plain`, `--help`/`-h`, `--version`/`-v`. `--help` in bảng đầy đủ.
+
+**Biến môi trường**: `DEX_HOME` (đổi home), `DEX_KILL_EXCLUDE` / `OA_KILL_EXCLUDE` (tên tiến trình không được dừng — dùng khi test trên máy đang chạy OpenCode/Antigravity), `DEX_NO_SHORTCUTS=1`, `DEX_NO_SELF_INSTALL=1`, `NO_COLOR=1`.
+
+**Build lại**: chạy `build-dex-terminal.cmd` (hoặc `powershell -NoProfile -ExecutionPolicy Bypass -File build-dex-terminal.ps1`) → `dist\DEX-Terminal.exe` + in SHA-256. Chỉ cần Windows + .NET Framework 4.x (csc 4.0.30319).
+
+---
+
 ## Cài một lệnh (máy Windows 10/11 64-bit, PowerShell 5.1+)
 
 Mở **PowerShell** (không cần admin), dán:
@@ -64,7 +95,7 @@ Luồng xoay IP: OpenCode service nạp plugin `~/.config/opencode/plugins/unlim
   - **agy-byom** (nếu `%LOCALAPPDATA%\agy-byom\bin\agy-byom.exe` chưa có) — `npx -y agy-byom@latest install --no-restart` (dùng Node 24 vừa cài).
 - `.NET Framework 4.x` (có sẵn trên Windows 10/11) — chỉ cần nếu muốn build lại `oa-session.exe` từ `oa-session.cs`.
 
-Trước khi chạy `install.ps1`: **đóng Antigravity và OpenCode** (installer từ chối nếu `Antigravity`, `Antigravity IDE`, `OpenCode`, `opencode-desktop`, `opencode-cli`, `unlimitedcode`, `magpie`, `magpie-bun` hoặc `agy-byom` đang chạy — kiểm tra lại sau khi auto-install vì installer app có thể để lại tiến trình nền).
+Trước khi chạy `install.ps1`: **đóng Antigravity và OpenCode** (installer từ chối nếu `Antigravity`, `Antigravity IDE`, `OpenCode`, `opencode-desktop`, `opencode-cli`, `unlimitedcode`, `magpie`, `magpie-bun` hoặc `agy-byom` đang chạy — kiểm tra lại sau khi auto-install vì installer app có thể để lại tiến trình nền). Riêng `DEX-Terminal.exe` / `install.ps1 -StopRunningApps` tự dừng các tiến trình đó trước (trừ tên nằm trong `DEX_KILL_EXCLUDE`).
 
 ---
 
@@ -74,7 +105,11 @@ Trước khi chạy `install.ps1`: **đóng Antigravity và OpenCode** (installe
 oa-bridge\  (repo root)
   bootstrap.ps1                      tải repo zip + gọi install.ps1 (dùng cho cài 1 lệnh irm | iex)
   install.ps1                        cài đặt + auto-install Node/Antigravity/OpenCode (idempotent, tự backup)
+  uninstall.ps1                      gỡ stack (tuỳ chọn -RemoveTerminal xoá luôn DEX Terminal)
   verify.ps1                         kiểm chứng tĩnh + live (-Chat)
+  DEX-UI.cs / DEX-Core.cs / DEX-Pipeline.cs / DEX-Main.cs   nguồn DEX Terminal (C# 5, partial class Dex)
+  build-dex-terminal.ps1 / .cmd      build dist\DEX-Terminal.exe (nhúng payload.zip bằng csc.exe)
+  dist\DEX-Terminal.exe              thành phẩm 1 file (3.945.984 bytes ở v1.1.0)
   README.md                          tài liệu này
   LICENSE                            MIT
   MANIFEST.sha256.txt                SHA-256 mọi file trong kit
@@ -139,6 +174,7 @@ Mặc định cài vào `%USERPROFILE%\oa-bridge`. Đính kèm release: `gh rele
 | `-SkipAppCheck` | Không bắt lỗi khi thiếu Antigravity/OpenCode |
 | `-SkipUserEnv` | Không ghi biến môi trường HKCU |
 | `-Force` | Ghi đè `config.json` cũ từ template (mặc định giữ lại config cũ khi cài lại) |
+| `-StopRunningApps` | Tự dừng tiến trình stack đang chạy trước khi cài (`oa-session`, Antigravity, OpenCode, `opencode-cli`, `unlimitedcode`, `magpie`, `agy-byom`, `bridge.mjs`, theme daemon) thay vì từ chối; tôn trọng `DEX_KILL_EXCLUDE` / `OA_KILL_EXCLUDE`. DEX Terminal dùng cờ này ở bước 1 pipeline |
 
 Ví dụ:
 
@@ -424,6 +460,9 @@ Bản đúng trong kit: deny từng tool nguy hiểm `bash`, `edit`, `write`, `p
 
 - **Khôi phục file cũ**: mọi file bị thay nằm trong `%USERPROFILE%\oa-bridge\_backup-<timestamp>\` theo nhãn (`runtime`, `bridge-config`, `opencode-agent`, `unlimitedcode`, `unlimitedcode-plugin`, `agy-byom-config`, `startup`, `hkcu-env.json`). Copy ngược về đúng vị trí.
 - **Gỡ stack**: đóng Antigravity/OpenCode → `%USERPROFILE%\oa-bridge\oa-session.exe cleanup` (hoặc chạy tay). Muốn bỏ hẳn: xoá shortcut `Antigravity.lnk`/`OpenCode.lnk` ở Desktop + Start Menu (bỏ ReadOnly trước khi xoá), xoá `%USERPROFILE%\oa-bridge`, `%LOCALAPPDATA%\UnlimitedCode`, `%LOCALAPPDATA%\agy-byom`, `%APPDATA%\agy-byom`, `%USERPROFILE%\.config\opencode\agents\llm-bridge.md`, `%USERPROFILE%\.config\opencode\plugins\unlimitedcode`. (`unlimitedcode uninstall` cũng gỡ plugin + proxy env của nó.)
+- **Gỡ bằng `uninstall.ps1` / DEX Terminal** (tự làm toàn bộ các bước trên, chỉ xoá biến HKCU khi vẫn đúng giá trị `install.ps1` đã ghi, giữ Node/Antigravity/OpenCode):
+  - `uninstall.ps1` (trong zip release hoặc payload đã giải nén): `-DryRun` xem trước, `-RemoveTerminal` xoá thêm shortcut + home DEX. Chạy trực tiếp từ payload: `%LOCALAPPDATA%\DEX\payload\<version>\uninstall.ps1` hoặc trong kit `.\uninstall.ps1`.
+  - `DEX-Terminal.exe --uninstall` (giữ DEX) / `--purge` (xoá luôn DEX — home được xoá sau khi exe thoát qua tiến trình WMI tách khỏi job). Có `--yes` để không hỏi xác nhận.
 - Biến HKCU: khôi phục từ `hkcu-env.json` nếu cần.
 - **Gỡ những thứ auto-install đã cài** (nếu muốn trả máy về như trước khi chạy kit):
   - **OpenCode Desktop**: `%LOCALAPPDATA%\Programs\ai.opencode.desktop\Uninstall OpenCode.exe` (hoặc Settings → Apps → OpenCode), sau đó xoá `%APPDATA%\ai.opencode.desktop` và `%LOCALAPPDATA%\ai.opencode.desktop-updater`. Muốn bỏ đóng băng updater mà giữ app: đổi `resources\app-update.yml.original` về `app-update.yml`.
@@ -455,8 +494,20 @@ Bản đúng trong kit: deny từng tool nguy hiểm `bash`, `edit`, `write`, `p
 - `verify.ps1` chạy trên máy gốc (trỏ `-InstallDir` về `oa-bridge` gốc): 29 PASS, 0 FAIL, 1 SKIP (stack đang tắt) — trước khi thêm các check Antigravity/OpenCode/updater; các check mới đã được kiểm tra cú pháp + logic path trên chính máy này.
 - SHA-256 các file trong kit ghi trong `MANIFEST.sha256.txt` (khớp byte với nguồn).
 
+**Kiểm chứng v1.1.0 — DEX Terminal, uninstall, `-StopRunningApps` (chạy thật trên máy local):**
+- Build `build-dex-terminal.ps1` (csc 4.0.30319 `/codepage:65001 /optimize+`, nhúng `payload.zip` 17 entry) không warning → `dist\DEX-Terminal.exe` 3.945.984 bytes, SHA-256 `2D668A65E25AA12D5023F9132D8B6260D25D0E6DC01B7A6DAE7B8116707EAD7A`. Giải nén payload ra `%LOCALAPPDATA%\DEX\payload\1.1.0` đúng 17 file (kích thước khớp nguồn), gồm `uninstall.ps1` 12.137 bytes.
+- **Real run lần đầu** (home thật `%LOCALAPPDATA%\DEX`, bật self-install + shortcut): `DEX-Terminal.exe --auto --no-menu --install-dir C:\Users\anhnh\oa-stack\oa-bridge` với `DEX_KILL_EXCLUDE=oa-session,OpenCode,opencode-cli,opencode-desktop,unlimitedcode,Antigravity,Antigravity IDE` (bảo vệ host OpenCode đang chạy phiên này) → exit 0 sau 9.7s, 6/6 stage OK, verify `PASS=34 FAIL=0 SKIP=1`, `clixml=0`; tạo `DEX-Terminal.exe` trong home, `payload\1.1.0`, `install-dir.txt` = runtime, `logs\dex-20261228-213148.log`; shortcut `DEX Terminal.lnk` ở Desktop (OneDrive) + Programs trỏ `%LOCALAPPDATA%\DEX\DEX-Terminal.exe`; Startup chỉ còn `desktop.ini`; không có task `OA-Bridge-Stack`/DEX nào.
+- **Các lần sau**: `DEX-Terminal.exe` không tham số (stdin pipe `0`) → `CheckInstalled.All=true` → vào thẳng menu số → `0` thoát exit 0; `--status` hiện đủ ● runtime/agent/plugin/gateway/rotator/shortcut; `--verify` exit 0 (`Summary: PASS=34 FAIL=0 SKIP=1`); `--version` = `DEX Terminal v1.1.0`; `--uninstall` confirm `n` → huỷ, exit 0; `--kill-dry` liệt kê đúng tiến trình khớp + danh sách exclude.
+- **Kill**: `--cleanup` dừng thật 4 dummy (`magpie.exe`, `agy-byom.exe`, `magpie-bun.exe`, `node ... oa-bridge\bridge.mjs`), host OpenCode/oa-session còn nguyên; pipeline stage 1 bỏ qua đúng tiến trình trong `DEX_KILL_EXCLUDE`.
+- **uninstall.ps1**: AST PS 5.1 sạch (1.866 token, 0 lỗi), ASCII thuần; `-DryRun` liệt kê đúng runtime, agent, plugin, UnlimitedCode, agy-byom, shortcut (kể cả `Mở OpenCode.lnk`), Startup, task, 7 biến HKCU, `[dry] would remove DEX home dir`. Nhánh `-RemoveTerminal` (bản v1.1.0) giao việc xoá home cho `Win32_Process.Create` (fallback schtasks `DEX-Terminal-Cleanup`) sau khi DEX thoát; đã test riêng cơ chế này trong harness job object `KILL_ON_JOB_CLOSE` (child PowerShell tạo tiến trình WMI rồi thoát, đóng job → thư mục dummy bị xoá sau ~2.5s) — xác nhận tiến trình WMI sống ngoài job.
+- `install.ps1 -StopRunningApps`: AST sạch (5.872 token), đã chạy thật đường `install.ps1` qua DEX pipeline với exclude → không từ chối dù host OpenCode đang chạy.
+- Menu số: test pipe `8\n0\n` (làm mới rồi thoát), `7\n\n0\n` (xem log + Enter gate), `0`; nhánh `?`/`help` in trợ giúp menu.
+
 **Chưa kiểm chứng được (giới hạn):**
 - **Chưa chạy `install.ps1` end-to-end trên một máy Windows sạch** (máy trắng không có Node/Antigravity/OpenCode): môi trường hiện tại chỉ có máy local này, đã cài sẵn cả ba và đang chạy stack nên `Assert-NoStackAppRunning` chặn. Vì vậy các bước thật sự tải + cài (chạy `opencode-desktop-2.2.7.exe /S`, `Antigravity-x64.exe /S`, giải nén Node 24 + sửa User PATH, `npx agy-byom install` lần đầu, `bootstrap.ps1` qua `irm | iex` từ GitHub) mới được kiểm qua **từng phần rời** (URL trả đúng Content-Length, bản OpenCode 2.2.7 đã cài thật trên máy này đúng 2.2.7, SHA-256 các installer khớp pin, hàm download/verify/lock/merge chạy thật) — **chưa phải một lần cài liền mạch từ số 0**. Lần chạy đầu trên máy đích có thể cần sửa một chi tiết môi trường (cờ silent của installer Antigravity/OpenCode, thời gian chờ, antivirus chặn tải).
 - `StopEverything` guard 2 chiều (đóng 1 app giữ stack của app kia) đã verify ở mức code + build, chưa có phiên live nào đóng/mở xen kẽ Antigravity ↔ OpenCode trên máy đích.
 - `oa-session.exe` bản kit chưa chạy các mode `antigravity`/`opencode`/`repair` trên máy build (tránh đụng shortcut/stack thật); máy đích sẽ chạy thật ở bước `repair` của `install.ps1` và lần mở app đầu tiên.
+- **`--uninstall` / `--purge` chạy thật (non-dry) chưa thực hiện trên máy local**: máy này đang là host của phiên OpenCode (oa-session → OpenCode → opencode-cli → unlimitedcode) nên gỡ thật sẽ cắt phiên đang chạy; mới kiểm qua `uninstall.ps1 -DryRun`, xác nhận `n` (huỷ), và harness job object cho cơ chế xoá home sau khi thoát. Lần chạy purge thật đầu tiên nên thực hiện khi host đã đóng hoặc trên máy đích.
+- **Chưa test `DEX-Terminal.exe` trên máy trắng hoàn toàn** (không có Node/Antigravity/OpenCode): pipeline 6 bước đã chạy thật trên máy đã cài sẵn stack (idempotent, 9.7s); các bước tải/cài installer lớn vẫn là kiểm chứng từng phần như mục trên.
+- **Chưa test mở app [4]/[5] bằng DEX**: trên máy host không mở Antigravity/OpenCode mới để tránh đụng phiên hiện tại; `OpenApp` chỉ chạy `oa-session.exe antigravity|opencode` (cùng lệnh với shortcut đã kiểm chứng).
 - Nếu cần V chạy trực tiếp trên máy đích: mở phiên UltraViewer/remote tới máy đó và đưa đường vào; V sẽ chạy `bootstrap.ps1` → `verify.ps1 -Chat` và xử lý các lỗi môi trường tại chỗ.

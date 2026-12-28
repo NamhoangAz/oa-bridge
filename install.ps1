@@ -25,6 +25,8 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir D:\tools\oa-bridge -Force
     powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -NoAutoInstall
     powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -OpenCodeVersion 2.2.7
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -StopRunningApps
+      (stops Antigravity/OpenCode/oa-session/gateway/bridge/rotator/magpie first instead of failing)
 #>
 [CmdletBinding()]
 param(
@@ -35,6 +37,7 @@ param(
   [switch]$SkipAppCheck,
   [switch]$SkipUserEnv,
   [switch]$NoAutoInstall,
+  [switch]$StopRunningApps,
   [string]$OpenCodeVersion = '2.2.7',
   [switch]$Force
 )
@@ -367,13 +370,103 @@ function Add-UserPath([string]$Dir) {
   if (-not $inProc) { $env:PATH = $Dir + ';' + $env:PATH }
 }
 
+function Get-KillExcludeSet {
+  $raw = @($env:OA_KILL_EXCLUDE, $env:DEX_KILL_EXCLUDE) -join ','
+  $set = @{}
+  foreach ($part in ($raw -split '[,;\s]+')) {
+    $t = $part.Trim()
+    if ($t) { $set[$t.ToLowerInvariant()] = $true }
+  }
+  return $set
+}
+
+function Get-StackProcessList {
+  # Every running process owned by the stack: app binaries plus stack-owned helpers
+  # matched by command line. Names in OA_KILL_EXCLUDE / DEX_KILL_EXCLUDE are skipped
+  # (used so a live host session is never touched during tests).
+  $excl = Get-KillExcludeSet
+  $selfPid = $PID
+  $direct = @('oa-session', 'Antigravity', 'Antigravity IDE', 'OpenCode', 'opencode-desktop', 'opencode-cli', 'unlimitedcode', 'magpie', 'magpie-bun', 'agy-byom')
+  $cmdRules = @(
+    @{ Name = 'node'; Needles = @('oa-bridge\bridge.mjs', 'oa-bridge/bridge.mjs', 'theme_daemon.js', 'antigravity-custom-theme-mod') },
+    @{ Name = 'bun';  Needles = @('.cache\magpie', '.cache/magpie') },
+    @{ Name = 'cmd';  Needles = @('run-bridge-hidden.cmd', 'start-bridge.cmd') }
+  )
+  $out = New-Object System.Collections.ArrayList
+  $seen = @{}
+  try {
+    foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {
+      $name = [string]$p.Name
+      if (-not $name) { continue }
+      $base = [IO.Path]::GetFileNameWithoutExtension($name)
+      $procId = [int]$p.ProcessId
+      if ($procId -eq $selfPid -or $seen.ContainsKey($procId)) { continue }
+      $cmd = [string]$p.CommandLine
+      $hit = $false
+      foreach ($d in $direct) { if ($base -ieq $d) { $hit = $true; break } }
+      if (-not $hit -and $cmd) {
+        foreach ($rule in $cmdRules) {
+          if ($base -ine $rule.Name) { continue }
+          foreach ($n in $rule.Needles) {
+            if ($cmd.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true; break }
+          }
+          if ($hit) { break }
+        }
+      }
+      if (-not $hit) { continue }
+      if ($excl.ContainsKey($base.ToLowerInvariant())) { continue }
+      $seen[$procId] = $true
+      [void]$out.Add([pscustomobject]@{ Pid = $procId; Name = $base; CommandLine = $cmd })
+    }
+  } catch {
+    foreach ($n in $direct) {
+      if ($excl.ContainsKey($n.ToLowerInvariant())) { continue }
+      foreach ($p in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
+        if ($p.Id -eq $selfPid -or $seen.ContainsKey($p.Id)) { continue }
+        $seen[$p.Id] = $true
+        [void]$out.Add([pscustomobject]@{ Pid = $p.Id; Name = $p.ProcessName; CommandLine = '' })
+      }
+    }
+  }
+  return @($out.ToArray())
+}
+
+function Stop-StackProcesses {
+  $list = @(Get-StackProcessList)
+  $stopped = New-Object System.Collections.ArrayList
+  foreach ($item in $list) {
+    try {
+      $tk = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID', [string]$item.Pid, '/T', '/F') -WindowStyle Hidden -PassThru -Wait -ErrorAction Stop
+      if ($tk.ExitCode -eq 0) { [void]$stopped.Add(("{0}({1})" -f $item.Name, $item.Pid)) }
+    } catch { }
+  }
+  if ($stopped.Count -gt 0) {
+    $deadline = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $deadline) {
+      if (@(Get-StackProcessList).Count -eq 0) { break }
+      Start-Sleep -Milliseconds 400
+    }
+  }
+  return @($stopped.ToArray())
+}
+
 function Assert-NoStackAppRunning {
+  if ($StopRunningApps) {
+    $stopped = @(Stop-StackProcesses)
+    if ($stopped.Count -gt 0) { Write-Ok ("stopped: " + ($stopped -join ', ')) }
+  }
+  $excl = @{}
+  if ($StopRunningApps) { $excl = Get-KillExcludeSet }
   $running = @()
-  foreach ($n in @('Antigravity', 'Antigravity IDE', 'OpenCode', 'opencode-desktop', 'opencode-cli', 'unlimitedcode', 'magpie', 'magpie-bun', 'agy-byom')) {
+  foreach ($n in @('oa-session', 'Antigravity', 'Antigravity IDE', 'OpenCode', 'opencode-desktop', 'opencode-cli', 'unlimitedcode', 'magpie', 'magpie-bun', 'agy-byom')) {
+    if ($excl.ContainsKey($n.ToLowerInvariant())) { continue }
     if (Get-Process -Name $n -ErrorAction SilentlyContinue) { $running += $n }
   }
   $running = @($running | Select-Object -Unique)
   if ($running.Count -gt 0) {
+    if ($StopRunningApps) {
+      throw ("could not stop: " + ($running -join ', ') + '. Close them manually and re-run.')
+    }
     throw ("Close these apps before running install.ps1: " + ($running -join ', ') + '. Then re-run.')
   }
 }
